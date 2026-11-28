@@ -47,10 +47,11 @@ main() {
 }
 
 install_packages() {
-    log "Paquets système (git, curl, certificats)"
+    log "Paquets système (git, curl, certificats, libatomic1)"
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
-    apt-get install -y -qq --no-install-recommends ca-certificates curl git >/dev/null
+    # libatomic1: needed by the Node.js runtime bundled with Playwright (missing on minimal LXC images).
+    apt-get install -y -qq --no-install-recommends ca-certificates curl git libatomic1 >/dev/null
 }
 
 install_uv() {

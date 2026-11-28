@@ -88,9 +88,22 @@ PY
 # NB: these functions run inside `if deploy; then`, where bash ignores `set -e`: every step that
 # can fail ends with `|| return 1` so a failure really triggers the rollback.
 
+# Playwright's bundled Node.js needs libatomic before it can even install the browser's own deps.
+ensure_node_runtime_libs() {
+    if ldconfig -p 2>/dev/null | grep -q 'libatomic\.so\.1'; then
+        return 0
+    fi
+    log "Installation de libatomic1 (requis par Playwright)"
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq || return 1
+    apt-get install -y -qq --no-install-recommends libatomic1 >/dev/null
+}
+
 deploy_code() {
     log "Dépendances Python"
     (cd "$APP_DIR" && uv sync --frozen --no-dev --python "$PYTHON_VERSION" --quiet) || return 1
+
+    ensure_node_runtime_libs || return 1
 
     local pw_version marker="$APP_DIR/.playwright/.deps-for"
     pw_version="$("$APP_DIR/.venv/bin/python" -c 'import importlib.metadata as m; print(m.version("playwright"))')"         || return 1
@@ -259,7 +272,11 @@ main() {
         fi
     fi
 
-    log "Mise à jour ${local_head:0:7} -> ${remote_head:0:7}"
+    if [[ "$local_head" == "$remote_head" ]]; then
+        log "Redéploiement de ${local_head:0:7}"
+    else
+        log "Mise à jour ${local_head:0:7} -> ${remote_head:0:7}"
+    fi
     write_status running "Mise à jour vers ${remote_head:0:7}…"
     if ! git -C "$APP_DIR" merge --ff-only --quiet "origin/$b"; then
         write_status failed "Le code local a divergé du dépôt : mise à jour manuelle nécessaire."
