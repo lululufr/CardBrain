@@ -11,7 +11,10 @@ from cardbrain.db import Database
 from cardbrain.mythic.fetcher import FetchResult
 from cardbrain.mythic.links import MythicLink
 from cardbrain.oauth import CardBrainOAuthProvider
+from cardbrain.services import build_services
 from cardbrain.sync import SyncService
+
+from . import fakes
 
 
 def card(name: str, *, printed: str | None = None, sid: str, oid: str, type_line: str, mana: str = "",
@@ -115,10 +118,17 @@ def fetcher() -> FakeFetcher:
 
 
 @pytest.fixture
-def sync(db, fetcher) -> SyncService:
-    return SyncService(db, fetcher)
+async def svc(settings, db, fetcher):
+    services = build_services(settings, db, fetcher, transport=fakes.transport(), throttle=False)
+    yield services
+    await services.aclose()
 
 
 @pytest.fixture
-def provider(db, settings) -> CardBrainOAuthProvider:
-    return CardBrainOAuthProvider(db, settings)
+def sync(svc) -> SyncService:
+    return svc.sync
+
+
+@pytest.fixture
+def provider(svc) -> CardBrainOAuthProvider:
+    return svc.provider

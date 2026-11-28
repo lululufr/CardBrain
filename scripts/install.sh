@@ -94,7 +94,6 @@ write_env_file() {
         return
     fi
     log "Création de $ENV_FILE"
-    ADMIN_PASSWORD_GENERATED="$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24 || true)"
     cat >"$ENV_FILE" <<EOF
 # CardBrain - configuration (relancer : systemctl restart $SERVICE)
 
@@ -108,9 +107,6 @@ CARDBRAIN_PUBLIC_BIND=0.0.0.0
 CARDBRAIN_PUBLIC_PORT=8000
 CARDBRAIN_ADMIN_BIND=0.0.0.0
 CARDBRAIN_ADMIN_PORT=8080
-
-# Mot de passe de l'admin (HTTP Basic, utilisateur "admin"). Commente la ligne pour le désactiver.
-CARDBRAIN_ADMIN_PASSWORD=$ADMIN_PASSWORD_GENERATED
 
 # Mise à jour automatique depuis GitHub (vérification toutes les 10 min, retour arrière si échec).
 # false = seulement signaler les mises à jour dans l'admin.
@@ -132,10 +128,6 @@ summary() {
     log "CardBrain est en route."
     echo "    Public (MCP)  : port 8000  ->  ${public}/mcp"
     echo "    Admin         : port 8080  ->  ${admin}"
-    if [[ -n "${ADMIN_PASSWORD_GENERATED:-}" ]]; then
-        echo "    Admin         : utilisateur 'admin', mot de passe : ${ADMIN_PASSWORD_GENERATED}"
-        echo "                    (aussi dans $ENV_FILE)"
-    fi
     echo "    Config        : $ENV_FILE"
     echo "    Données       : $DATA_DIR"
     echo "    Logs          : journalctl -u $SERVICE -f"

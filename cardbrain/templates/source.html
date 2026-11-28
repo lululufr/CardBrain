@@ -1,31 +1,92 @@
 {% extends "base.html" %}
 {% block title %}{{ src.name }} · CardBrain{% endblock %}
 {% block content %}
-<section class="card">
-  <h2>{{ src.name }}</h2>
-  <p class="muted">
-    {{ "Deck" if src.kind == "deck" else "Liste" }}
-    {% if src.deck and src.deck.format %} · {{ src.deck.format }}{% endif %}
-    {% if src.deck and src.deck.commander %} · {{ src.deck.commander }}{% if src.deck.partner %} + {{ src.deck.partner }}{% endif %}{% endif %}
-    · {{ "%.2f"|format(src.value_eur or 0) }} € · synchro {{ src.last_synced_at or "jamais" }}
-    · <a href="{{ src.url }}" target="_blank" rel="noreferrer noopener">ouvrir dans Mythic Tools</a>
-  </p>
-  {% for board, groups in (src.boards or {}).items() %}
-    <h3>{{ board|capitalize }} <span class="muted">({{ src.counts[board] }})</span></h3>
-    <div class="columns">
-    {% for type, cards in groups.items() %}
-      <div class="group">
-        <h4>{{ type }} <span class="muted">({{ cards|sum(attribute="quantity") }})</span></h4>
-        <ul>
-        {% for c in cards %}
-          <li><span class="qty">{{ c.quantity }}</span> {{ c.name }}{% if c.printed_name %} <span class="muted">· {{ c.printed_name }}</span>{% endif %}{% if c.foil %} <span class="pill small">foil</span>{% endif %}</li>
-        {% endfor %}
-        </ul>
+{% set a = analysis %}
+<section class="panel">
+  <div class="deck-hero">
+    {% if commander_img %}<img src="{{ commander_img }}" alt="" loading="lazy">{% else %}<span></span>{% endif %}
+    <div class="minw0">
+      <h1>{{ src.name }}</h1>
+      <div class="item-meta">
+        {% if src.deck and src.deck.commander %}<span>{{ src.deck.commander }}{% if src.deck.partner %} + {{ src.deck.partner }}{% endif %}</span>{% endif %}
+        {% if src.deck %}{{ (src.deck.colors or "")|identity }}{% else %}<span class="pill">Classeur</span>{% endif %}
       </div>
-    {% endfor %}
+      <div class="item-meta">
+        {% if src.deck and src.deck.format %}<span>{{ src.deck.format }}</span>{% endif %}
+        <span>{{ "%.2f"|format(src.value_eur or 0) }} €</span>
+        <span>synchro {{ (src.last_synced_at or "jamais")[:16]|replace("T", " ") }}</span>
+      </div>
+      <div class="actions">
+        <a class="button secondary small" href="{{ src.url }}" target="_blank" rel="noreferrer noopener">Mythic ↗</a>
+        <a class="button secondary small" href="/library?q={{ ('deck:\"' ~ src.name ~ '\"')|urlencode }}">Chercher dedans</a>
+      </div>
     </div>
-  {% else %}
-    <p class="muted">Aucune carte synchronisée.</p>
-  {% endfor %}
+  </div>
 </section>
+
+{% if a %}
+<section class="panel">
+  <div class="panel-head">
+    <h2>Analyse</h2>
+    {% if a.bracket %}<span class="bracket" title="{{ a.bracket.label }}">{{ a.bracket.minimum_bracket }}</span>{% endif %}
+  </div>
+  {% if a.bracket %}
+  <p class="small"><strong>Bracket minimum {{ a.bracket.label }}</strong> — {{ a.bracket.reasons|join(" · ") }}</p>
+  {% if a.bracket.game_changers %}<p class="small muted">Game changers : {{ a.bracket.game_changers|join(", ") }}</p>{% endif %}
+  {% endif %}
+
+  <h3>Courbe de mana <span class="muted small">moyenne {{ a.average_mana_value or "—" }}</span></h3>
+  {% set curve_max = (a.mana_curve.values()|max) if a.mana_curve else 1 %}
+  <div class="curve">
+    {% for k in ["0","1","2","3","4","5","6","7+"] %}
+    {% set n = a.mana_curve.get(k, 0) %}
+    <div class="bar">
+      <span class="n">{{ n or "" }}</span>
+      <span class="fill h{{ ((n / curve_max) * 10)|round|int if curve_max else 0 }}"></span>
+      <span class="lbl">{{ k }}</span>
+    </div>
+    {% endfor %}
+  </div>
+
+  <h3>Rôles</h3>
+  <div class="roles">
+    {% for role, label in [("ramp","Ramp"),("card_draw","Pioche"),("removal","Removal"),("board_wipes","Wipes"),("counterspells","Contresorts"),("tutors","Tuteurs"),("protection","Protection"),("recursion","Récursion")] %}
+    {% set r = a.roles.get(role) %}
+    {% if r %}<div class="role {{ 'low' if r.assessment == 'bas' }}" title="{{ r.cards|join(', ') }}"><b>{{ r.count }}</b>{{ label }}{% if r.typical_commander_range %}<div class="muted small">conseillé {{ r.typical_commander_range }}</div>{% endif %}</div>{% endif %}
+    {% endfor %}
+  </div>
+
+  <h3>Mana</h3>
+  <dl class="kv">
+    <dt>Terrains</dt><dd>{{ a.counts.lands }}</dd>
+    <dt>Symboles</dt><dd>{% for c, n in a.color_pips.items() %}{{ ("{" ~ c ~ "}")|mana }} {{ n }}&nbsp;&nbsp;{% endfor %}</dd>
+    <dt>Sources</dt><dd>{% for c, n in a.mana_sources.all_sources_by_color.items() %}{{ ("{" ~ c ~ "}")|mana }} {{ n }}&nbsp;&nbsp;{% endfor %}</dd>
+    {% if not a.legality.legal %}<dt>Légalité</dt><dd class="small">{{ a.legality.issues|join(" · ") }}</dd>{% endif %}
+  </dl>
+</section>
+{% endif %}
+
+{% for board, groups in (src.boards or {}).items() %}
+<section class="panel board">
+  <h3>{{ {"commander": "Commandant", "main": "Deck", "sideboard": "Réserve", "maybeboard": "Peut-être", "binder": "Cartes"}.get(board, board) }} <span class="muted small">{{ src.counts[board] }}</span></h3>
+  <div class="columns">
+  {% for type, cards in groups.items() %}
+    <div class="group">
+      <h4>{{ type }} · {{ cards|sum(attribute="quantity") }}</h4>
+      <ul>
+      {% for c in cards %}
+        <li>
+          <span class="qty">{{ c.quantity }}</span>
+          <span class="grow truncate">{% if c.image_url %}<a href="{{ c.image_url }}" target="_blank" rel="noreferrer noopener">{{ c.name }}</a>{% else %}{{ c.name }}{% endif %}{% if c.foil %} <span class="pill small">foil</span>{% endif %}</span>
+          {{ c.mana_cost|mana }}
+        </li>
+      {% endfor %}
+      </ul>
+    </div>
+  {% endfor %}
+  </div>
+</section>
+{% else %}
+<p class="muted">Aucune carte synchronisée.</p>
+{% endfor %}
 {% endblock %}

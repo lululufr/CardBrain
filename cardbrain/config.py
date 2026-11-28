@@ -31,8 +31,6 @@ class Settings(BaseSettings):
     admin_base_url: str = "http://localhost:8080"
     admin_bind: str = "0.0.0.0"
     admin_port: int = 8080
-    # Optional extra protection for the admin UI (HTTP Basic, user "admin").
-    admin_password: str | None = None
 
     # Secret used to sign CSRF tokens. Generated and persisted in data_dir if empty.
     secret_key: str | None = None

@@ -1,5 +1,3 @@
-import base64
-
 import pytest
 from starlette.testclient import TestClient
 
@@ -7,8 +5,8 @@ from cardbrain.admin import build_admin_app
 
 
 @pytest.fixture
-def admin(settings, db, provider, sync):
-    with TestClient(build_admin_app(settings, db, provider, sync), base_url="https://admin.example.internal") as c:
+def admin(svc):
+    with TestClient(build_admin_app(svc), base_url="https://admin.example.internal") as c:
         c.get("/")
         yield c
 
@@ -48,15 +46,10 @@ def test_consent_page_handles_unknown_request(admin):
     assert "expirée" in resp.text
 
 
-def test_admin_password(settings, db, provider, sync):
-    settings.admin_password = "s3cret"
-    client = TestClient(build_admin_app(settings, db, provider, sync))
-    assert client.get("/").status_code == 401
-    assert client.get("/healthz").status_code == 200
-    good = base64.b64encode(b"admin:s3cret").decode()
-    assert client.get("/", headers={"Authorization": f"Basic {good}"}).status_code == 200
-    bad = base64.b64encode(b"admin:nope").decode()
-    assert client.get("/", headers={"Authorization": f"Basic {bad}"}).status_code == 401
+def test_admin_has_no_login(admin):
+    # Protected by the bastion only: no Basic auth challenge.
+    resp = admin.get("/")
+    assert resp.status_code == 200 and "www-authenticate" not in resp.headers
 
 
 def test_healthz_reports_version(admin):
@@ -71,7 +64,7 @@ def test_system_page_without_systemd_updater(admin, settings):
     assert not (settings.data_dir / "update-request").exists()
 
 
-def test_system_update_request_and_status(settings, db, provider, sync):
+def test_system_update_request_and_status(settings, svc):
     import json
 
     settings.updater = "systemd"
@@ -81,11 +74,11 @@ def test_system_update_request_and_status(settings, db, provider, sync):
         "auto_update": True, "updated_at": "2026-11-28T17:00:00+00:00",
     }), encoding="utf-8")
     (settings.data_dir / "update.log").write_text("2026-11-28 17:00:00  Mise à jour 39cc47c -> abc1234\n", encoding="utf-8")
-    app = build_admin_app(settings, db, provider, sync)
+    app = build_admin_app(svc)
     with TestClient(app, base_url="https://admin.example.internal") as client:
         page = client.get("/system")
         assert "Nouvelle fonctionnalité" in page.text and "2 commit(s) en attente" in page.text
-        assert "mise à jour</span>" in client.get("/").text  # badge in the nav
+        assert 'title="Mise à jour disponible"' in client.get("/").text  # badge in the nav
         client.post("/system/update", data={"csrf": client.cookies["cb_csrf"], "action": "check"})
         assert (settings.data_dir / "update-request").read_text() == "check"
         page = client.get("/system")

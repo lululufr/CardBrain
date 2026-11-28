@@ -1,71 +1,81 @@
 {% extends "base.html" %}
 {% block title %}Accès Claude · CardBrain{% endblock %}
 {% block content %}
-<section class="card">
+<section class="panel">
   <h2>Connecter Claude</h2>
-  <h3>claude.ai (web, bureau, mobile)</h3>
-  <ol>
-    <li>Dans claude.ai : <em>Paramètres → Connecteurs → Ajouter un connecteur personnalisé</em>.</li>
-    <li>URL du serveur : <code class="copy">{{ settings.mcp_url }}</code></li>
-    <li>Authentification : « Se connecter maintenant » (OAuth, enregistrement automatique).</li>
-    <li>Claude vous redirige vers la page d'autorisation de cette interface : validez.</li>
+  <h3>claude.ai (web, mobile, bureau)</h3>
+  <ol class="small">
+    <li><em>Paramètres → Connecteurs → Ajouter un connecteur personnalisé</em></li>
+    <li>URL : <code>{{ settings.mcp_url }}</code></li>
+    <li>Authentification OAuth, enregistrement automatique</li>
+    <li>Valide la page d'autorisation CardBrain qui s'ouvre</li>
   </ol>
   <h3>Claude Code</h3>
-  <p>Créez un token ci-dessous, puis :</p>
+  <p class="small">Crée un token ci-dessous, puis :</p>
   <pre>claude mcp add --transport http cardbrain {{ settings.mcp_url }} --header "Authorization: Bearer &lt;token&gt;"</pre>
 </section>
 
 {% if new_token_value %}
-<section class="card highlight">
+<section class="panel">
   <h2>Nouveau token</h2>
-  <p>Copiez-le maintenant : il ne sera plus jamais affiché.</p>
-  <pre class="copy">{{ new_token_value }}</pre>
+  <p class="small">Copie-le maintenant : il ne sera plus jamais affiché.</p>
+  <pre>{{ new_token_value }}</pre>
 </section>
 {% endif %}
 
-<section class="card">
+<section class="panel">
   <h2>Tokens statiques</h2>
-  <form method="post" action="/tokens" class="row">
+  <form method="post" action="/tokens">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <input type="text" name="name" required maxlength="80" placeholder="Nom (ex. Claude Code portable)">
-    <label class="check"><input type="checkbox" name="allow_write"> écriture</label>
-    <button type="submit">Créer un token</button>
+    <div class="field-row">
+      <input type="text" name="name" required maxlength="80" placeholder="Nom (ex. Claude Code portable)">
+      <button type="submit">Créer</button>
+    </div>
+    <label class="check small"><input type="checkbox" name="allow_write"> autoriser l'écriture (à venir)</label>
   </form>
   {% if tokens %}
-  <table>
-    <thead><tr><th>Nom</th><th>Préfixe</th><th>Droits</th><th>Créé</th><th>Dernière utilisation</th><th></th></tr></thead>
-    <tbody>
+  <div class="list mt10">
     {% for t in tokens %}
-      <tr class="{{ 'revoked' if t.revoked }}">
-        <td>{{ t.name }}</td><td><code>{{ t.prefix }}…</code></td><td class="small">{{ t.scopes }}</td>
-        <td class="small">{{ t.created_at }}</td><td class="small">{{ t.last_used_at or "—" }}</td>
-        <td>{% if t.revoked %}révoqué{% else %}
-          <form method="post" action="/tokens/{{ t.id }}/revoke"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger small">Révoquer</button></form>
-        {% endif %}</td>
-      </tr>
+    <div class="item {{ 'revoked' if t.revoked }}">
+      <div class="item-head">
+        <span class="item-title">{{ t.name }}</span>
+        <code>{{ t.prefix }}…</code>
+      </div>
+      <div class="item-meta">
+        <span>{{ t.scopes }}</span>
+        <span>créé {{ (t.created_at or "")[:10] }}</span>
+        <span>utilisé {{ (t.last_used_at or "jamais")[:16]|replace("T", " ") }}</span>
+      </div>
+      {% if not t.revoked %}
+      <div class="actions"><form method="post" action="/tokens/{{ t.id }}/revoke"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger small">Révoquer</button></form></div>
+      {% else %}<p class="small muted">révoqué</p>{% endif %}
+    </div>
     {% endfor %}
-    </tbody>
-  </table>
+  </div>
   {% endif %}
 </section>
 
-<section class="card">
+<section class="panel">
   <h2>Clients OAuth</h2>
   {% if clients %}
-  <table>
-    <thead><tr><th>Client</th><th>Enregistré</th><th>Sessions actives</th><th>Dernière utilisation</th><th></th></tr></thead>
-    <tbody>
+  <div class="list">
     {% for c in clients %}
-      <tr class="{{ 'revoked' if c.revoked }}">
-        <td>{{ c.client_name or "(sans nom)" }}<div class="muted small"><code>{{ c.client_id }}</code></div></td>
-        <td class="small">{{ c.created_at }}</td><td>{{ c.active }}</td><td class="small">{{ c.last_used_at or "—" }}</td>
-        <td>{% if c.revoked %}révoqué{% else %}
-          <form method="post" action="/clients/{{ c.client_id }}/revoke"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger small">Révoquer</button></form>
-        {% endif %}</td>
-      </tr>
+    <div class="item {{ 'revoked' if c.revoked }}">
+      <div class="item-head">
+        <span class="item-title">{{ c.client_name or "(sans nom)" }}</span>
+        <span class="pill {{ 'pill-ok' if c.active and not c.revoked }}">{{ c.active }} session{{ "s" if c.active != 1 }}</span>
+      </div>
+      <div class="item-meta">
+        <span>enregistré {{ (c.created_at or "")[:10] }}</span>
+        <span>utilisé {{ (c.last_used_at or "jamais")[:16]|replace("T", " ") }}</span>
+      </div>
+      <code class="truncate small mt10">{{ c.client_id }}</code>
+      {% if not c.revoked %}
+      <div class="actions"><form method="post" action="/clients/{{ c.client_id }}/revoke"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger small">Révoquer</button></form></div>
+      {% else %}<p class="small muted">révoqué</p>{% endif %}
+    </div>
     {% endfor %}
-    </tbody>
-  </table>
+  </div>
   {% else %}<p class="muted">Aucun client enregistré.</p>{% endif %}
 </section>
 {% endblock %}

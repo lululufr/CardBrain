@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-import base64
+import asyncio
+import re
 import secrets
+from html import escape
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -12,6 +14,7 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from markupsafe import Markup
 
 from . import library, store, updates
 from .config import Settings
@@ -19,39 +22,74 @@ from .db import Database, utcnow
 from .mythic.links import InvalidLinkError, parse_link
 from .oauth import CardBrainOAuthProvider
 from .security import ALL_SCOPES, SCOPE_READ, SCOPE_WRITE, STATIC_TOKEN_PREFIX, constant_time_equals, hash_token, new_token
-from .sync import SyncService
+from .external.scryfall import TAGS
+from .query import QueryError
+from .services import Services
 
 HERE = Path(__file__).parent
 CSRF_COOKIE = "cb_csrf"
 SCOPE_LABELS = {SCOPE_READ: "Lire la bibliothèque et les decks", SCOPE_WRITE: "Modifier les decks (à venir)"}
+SYMBOL_URL = "https://svgs.scryfall.io/card-symbols/{}.svg"
+LIBRARY_CHIPS = [
+    ("Commandants", "is:commander"), ("Ramp", "otag:ramp"), ("Pioche", "otag:draw or otag:card-advantage"),
+    ("Removal", "otag:removal"), ("Wipes", "otag:board-wipe"), ("Contresorts", "otag:counterspell"),
+    ("Tuteurs", "otag:tutor"), ("Game changers", "is:gamechanger"), ("Dans un classeur", "in:binder"),
+    ("Créatures ≤ 3", "t:creature mv<=3"), ("Terrains", "t:land -t:basic"), ("Les plus jouées", "order:edhrec"),
+]
 
 
-def build_admin_app(
-    settings: Settings, db: Database, provider: CardBrainOAuthProvider, sync: SyncService
-) -> FastAPI:
+def _symbol(sym: str) -> str:
+    code = re.sub(r"[^A-Z0-9]", "", sym.upper()) or "C"
+    return (f'<img class="ms" src="{SYMBOL_URL.format(code)}" alt="{{{escape(sym)}}}" '
+            f'title="{{{escape(sym)}}}" loading="lazy" decoding="async">')
+
+
+def mana_html(cost: str | None) -> Markup:
+    """'{2}{U}{R} // {G}' -> official Scryfall mana symbol images."""
+    if not cost:
+        return Markup("")
+    faces = []
+    for face in str(cost).split("//"):
+        faces.append("".join(_symbol(s) for s in re.findall(r"\{([^}]+)\}", face)))
+    return Markup('<span class="cost">' + '<span class="sep">//</span>'.join(f for f in faces if f) + "</span>")
+
+
+def identity_html(identity: str | None) -> Markup:
+    letters = [c for c in (identity or "") if c in "WUBRG"] or ["C"]
+    return Markup('<span class="identity">' + "".join(_symbol(c) for c in letters) + "</span>")
+
+
+def _section(path: str) -> str:
+    for prefix, name in (("/library", "library"), ("/access", "access"), ("/oauth", "access"), ("/system", "system")):
+        if path.startswith(prefix):
+            return name
+    return "sources"
+
+
+def build_admin_app(svc: Services) -> FastAPI:
+    settings, db, provider, sync = svc.settings, svc.db, svc.provider, svc.sync
     app = FastAPI(title="CardBrain admin", docs_url=None, redoc_url=None, openapi_url=None)
     running_version = updates.version()
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.globals["scope_labels"] = SCOPE_LABELS
+    templates.env.globals["tag_labels"] = TAGS
+    templates.env.filters["mana"] = mana_html
+    templates.env.filters["identity"] = identity_html
 
     redirect_origins = sorted({
         f"{urlparse(u).scheme}://{urlparse(u).netloc}" for u in settings.redirect_uri_allowlist
     })
     csp = (
         "default-src 'self'; img-src 'self' data: https://*.scryfall.io https://mythictools.io; "
-        "style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
+        "style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
+        "script-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
         f"form-action 'self' {' '.join(redirect_origins)}"
     )
 
     @app.middleware("http")
-    async def guard(request: Request, call_next):
-        if settings.admin_password and request.url.path != "/healthz":
-            if not _basic_auth_ok(request.headers.get("authorization"), settings.admin_password):
-                return Response(
-                    "Authentification requise", status_code=401,
-                    headers={"WWW-Authenticate": 'Basic realm="CardBrain", charset="UTF-8"'},
-                )
+    async def security_headers(request: Request, call_next):
+        # No login here on purpose: the admin side is only reachable through the bastion.
         response = await call_next(request)
         response.headers["Content-Security-Policy"] = csp
         response.headers["X-Frame-Options"] = "DENY"
@@ -83,7 +121,8 @@ def build_admin_app(
         update_state = (updates.status(settings, log_lines=0)["status"] or {}).get("state")
         return templates.TemplateResponse(
             request, name, {"csrf": csrf_token(request), "settings": settings, "sync_running": sync.running,
-                            "app_version": running_version, "update_state": update_state, **ctx}
+                            "app_version": running_version, "update_state": update_state,
+                            "active": _section(request.url.path), **ctx}
         )
 
     def back(path: str = "/", **params: str) -> RedirectResponse:
@@ -107,23 +146,39 @@ def build_admin_app(
         return render(request, "index.html", sources=sources, stats=stats, runs=runs)
 
     @app.get("/sources/{source_id}", response_class=HTMLResponse)
-    def source_detail(request: Request, source_id: int):
+    async def source_detail(request: Request, source_id: int):
         with db.tx() as conn:
-            contents = library.get_source_contents(conn, source_id)
+            contents = library.get_source_contents(conn, source_id, images=True)
         if not contents or contents.get("id") != source_id:
             raise HTTPException(404)
-        return render(request, "source.html", src=contents)
+        analysis = None
+        if contents["kind"] == "deck":
+            try:
+                deck = await svc.analyzer.from_source(source_id)
+                analysis = await asyncio.wait_for(svc.analyzer.analyze(deck, combos=False), timeout=15)
+            except Exception:  # the page must render even if Spellbook/Scryfall are unreachable
+                analysis = None
+        commander_img = None
+        cmd_group = (contents.get("boards") or {}).get("commander") or {}
+        for cards in cmd_group.values():
+            if cards and cards[0].get("image_url"):
+                commander_img = cards[0]["image_url"]
+                break
+        return render(request, "source.html", src=contents, analysis=analysis, commander_img=commander_img)
 
     @app.get("/library", response_class=HTMLResponse)
-    def library_page(request: Request, q: str = "", identity: str = "", type: str = "", page: int = 0):
-        limit = 60
-        with db.tx() as conn:
-            result = library.search_library(
-                conn, text=q or None, type_contains=type or None,
-                color_identity_within=identity if identity else None, limit=limit, offset=max(page, 0) * limit,
-            )
-        return render(request, "library.html", result=result, q=q, identity=identity, type=type,
-                      page=max(page, 0), limit=limit)
+    def library_page(request: Request, q: str = "", page: int = 0):
+        limit = 40
+        page = max(page, 0)
+        error = None
+        result = {"total": 0, "cards": []}
+        try:
+            with db.tx() as conn:
+                result = library.search_library(conn, query=q or None, images=True, limit=limit, offset=page * limit)
+        except QueryError as exc:
+            error = str(exc)
+        return render(request, "library.html", result=result, q=q, page=page, limit=limit, query_error=error,
+                      chips=LIBRARY_CHIPS)
 
     @app.get("/access", response_class=HTMLResponse)
     def access_page(request: Request, new_token_value: str | None = None):
@@ -194,7 +249,20 @@ def build_admin_app(
     def system_page(request: Request):
         info = updates.status(settings)
         busy = info["pending_request"] or (info["status"] or {}).get("state") in updates.BUSY_STATES
-        return render(request, "system.html", info=info, busy=busy, running=running_version)
+        return render(request, "system.html", info=info, busy=busy, running=running_version,
+                      enrich=svc.enricher.status())
+
+    background: set[asyncio.Task] = set()
+
+    @app.post("/system/enrich", dependencies=[Depends(check_csrf)])
+    async def system_enrich():
+        async def run():
+            await svc.enricher.enrich_library(max_age_days=0)
+            await svc.enricher.refresh_tags(force=True)
+        task = asyncio.create_task(run())
+        background.add(task)
+        task.add_done_callback(background.discard)
+        return back("/system", ok="Rafraîchissement Scryfall lancé (quelques minutes pour les tags).")
 
     @app.post("/system/update", dependencies=[Depends(check_csrf)])
     def system_update(action: str = Form("update")):
@@ -229,16 +297,6 @@ def build_admin_app(
         return RedirectResponse(target, status_code=303)
 
     return app
-
-
-def _basic_auth_ok(header: str | None, password: str) -> bool:
-    if not header or not header.lower().startswith("basic "):
-        return False
-    try:
-        user, _, given = base64.b64decode(header[6:]).decode("utf-8").partition(":")
-    except Exception:
-        return False
-    return constant_time_equals(user, "admin") & constant_time_equals(given, password)
 
 
 __all__ = ["build_admin_app", "ALL_SCOPES"]

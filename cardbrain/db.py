@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -128,6 +130,55 @@ CREATE TABLE IF NOT EXISTS sync_runs (
     message         TEXT
 );
 
+-- Oracle-level card data from Scryfall (owned cards + any card looked up), joined on oracle_id.
+CREATE TABLE IF NOT EXISTS oracle_cards (
+    oracle_id       TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    mana_cost       TEXT,
+    cmc             REAL,
+    type_line       TEXT,
+    oracle_text     TEXT,
+    colors          TEXT NOT NULL DEFAULT '',
+    color_identity  TEXT NOT NULL DEFAULT '',
+    keywords        TEXT NOT NULL DEFAULT '[]',
+    legalities      TEXT NOT NULL DEFAULT '{}',
+    game_changer    INTEGER NOT NULL DEFAULT 0,
+    edhrec_rank     INTEGER,
+    price_eur       REAL,
+    price_usd       REAL,
+    produced_mana   TEXT,
+    power           TEXT,
+    toughness       TEXT,
+    loyalty         TEXT,
+    layout          TEXT,
+    rarity          TEXT,
+    image_url       TEXT,
+    scryfall_uri    TEXT,
+    updated_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS oracle_cards_name ON oracle_cards (name COLLATE NOCASE);
+
+-- Functional tags (Scryfall Tagger otag:...) per oracle card.
+CREATE TABLE IF NOT EXISTS card_tags (
+    tag        TEXT NOT NULL,
+    oracle_id  TEXT NOT NULL,
+    PRIMARY KEY (tag, oracle_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS card_tags_oracle ON card_tags (oracle_id);
+
+CREATE TABLE IF NOT EXISTS tag_refresh (
+    tag           TEXT PRIMARY KEY,
+    refreshed_at  REAL NOT NULL,
+    card_count    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS http_cache (
+    key         TEXT PRIMARY KEY,
+    url         TEXT,
+    value       TEXT NOT NULL,
+    expires_at  REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS api_tokens (
     id            INTEGER PRIMARY KEY,
     name          TEXT NOT NULL,
@@ -178,6 +229,22 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
 """
 
 
+@lru_cache(maxsize=256)
+def _compile(pattern: str) -> re.Pattern[str] | None:
+    try:
+        return re.compile(pattern, re.IGNORECASE)
+    except re.error:
+        return None
+
+
+def _regexp(pattern: str | None, value: str | None) -> bool:
+    """SQL `value REGEXP pattern` (case-insensitive); invalid patterns simply never match."""
+    if pattern is None or value is None:
+        return False
+    compiled = _compile(pattern)
+    return bool(compiled and compiled.search(value))
+
+
 def utcnow() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat()
 
@@ -189,6 +256,7 @@ class Database:
     def connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=30)
         conn.row_factory = sqlite3.Row
+        conn.create_function("REGEXP", 2, _regexp, deterministic=True)
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("PRAGMA busy_timeout = 30000")
         return conn

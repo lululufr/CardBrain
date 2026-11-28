@@ -7,6 +7,7 @@ import logging
 from typing import Protocol
 
 from .db import Database, utcnow
+from .enrich import Enricher
 from .mythic.fetcher import FetchError, FetchResult
 from .mythic.links import MythicLink, parse_link
 from .mythic.parser import PayloadError, parse_deck_payload, parse_formats_payload, parse_list_payload
@@ -20,9 +21,10 @@ class Fetcher(Protocol):
 
 
 class SyncService:
-    def __init__(self, db: Database, fetcher: Fetcher):
+    def __init__(self, db: Database, fetcher: Fetcher, enricher: Enricher | None = None):
         self.db = db
         self.fetcher = fetcher
+        self.enricher = enricher
         self._lock = asyncio.Lock()
         self._tasks: set[asyncio.Task] = set()
 
@@ -79,6 +81,12 @@ class SyncService:
                     (utcnow(), status, ok, failed, "\n".join(errors)[:4000] or None, run_id),
                 )
             log.info("sync run %s (%s): %s ok, %s failed", run_id, trigger, ok, failed)
+
+            if self.enricher and ok:
+                try:
+                    await self.enricher.enrich_library()
+                except Exception:  # enrichment is best effort; the sync itself succeeded
+                    log.exception("Scryfall enrichment after sync failed")
             return int(run_id)
 
     async def _sync_one(self, source_id: int, url: str) -> None:

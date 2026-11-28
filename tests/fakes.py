@@ -1,0 +1,116 @@
+"""Offline stand-ins for Scryfall, Commander Spellbook and EDHREC (httpx MockTransport)."""
+
+from __future__ import annotations
+
+import json
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+
+
+def sf(name, oid, *, type_line, mana="", cmc=0.0, ci="", text="", kw=(), gc=False, rank=None, eur=None,
+       produced=None, power=None, toughness=None, legal="legal"):
+    return {
+        "object": "card", "oracle_id": oid, "name": name, "mana_cost": mana, "cmc": cmc, "type_line": type_line,
+        "oracle_text": text, "colors": list(ci), "color_identity": list(ci), "keywords": list(kw),
+        "legalities": {"commander": legal, "modern": "legal"}, "game_changer": gc, "edhrec_rank": rank,
+        "prices": {"eur": str(eur) if eur is not None else None, "usd": None}, "produced_mana": produced,
+        "power": power, "toughness": toughness, "layout": "normal", "rarity": "rare",
+        "image_uris": {"normal": f"https://cards.scryfall.io/normal/{oid}.jpg"},
+        "scryfall_uri": f"https://scryfall.com/card/{oid}",
+    }
+
+
+CARDS = {c["name"]: c for c in [
+    sf("Sol Ring", "o-solring", type_line="Artifact", mana="{1}", cmc=1, text="{T}: Add {C}{C}.", rank=1,
+       eur=1.5, produced=["C"]),
+    sf("Jace, Test", "o-jace", type_line="Legendary Creature — Human Wizard", mana="{U}{B}{R}{W}", cmc=4,
+       ci="WUBR", text="Whenever you draw a card, scry 1.", gc=True, rank=5000, eur=3.0, power="3", toughness="5"),
+    sf("Island", "o-island", type_line="Basic Land — Island", ci="U", produced=["U"], eur=0.1),
+    sf("Expressive Iteration", "o-iter", type_line="Sorcery", mana="{U}{R}", cmc=2, ci="UR",
+       text="Look at the top three cards of your library.", rank=300, eur=4.0),
+    sf("Goblin Guide", "o-goblin", type_line="Creature — Goblin", mana="{R}", cmc=1, ci="R", text="Haste",
+       kw=["Haste"], rank=900, eur=2.0, power="2", toughness="2"),
+    sf("Swords to Plowshares", "o-stp", type_line="Instant", mana="{W}", cmc=1, ci="W",
+       text="Exile target creature.", rank=10, eur=1.0),
+    sf("Armageddon", "o-geddon", type_line="Sorcery", mana="{3}{W}", cmc=4, ci="W", text="Destroy all lands.",
+       eur=8.0),
+    sf("Black Lotus", "o-lotus", type_line="Artifact", mana="{0}", cmc=0, text="Add three mana.", eur=20000.0,
+       legal="banned"),
+]}
+TAGS = {"ramp": ["o-solring"], "mana-rock": ["o-solring"], "removal": ["o-stp"], "creature-removal": ["o-stp"],
+        "mass-land-denial": ["o-geddon"], "draw": ["o-jace"], "card-advantage": ["o-iter"]}
+BY_ORACLE = {c["oracle_id"]: c for c in CARDS.values()}
+
+
+def combo(cid, names, produces="Infinite mana"):
+    return {"id": cid, "uses": [{"card": {"name": n}} for n in names],
+            "produces": [{"feature": {"name": produces}}], "description": "Do the thing.",
+            "bracketTag": "S", "popularity": 100 if "Goblin Guide" in names else 10}
+
+
+def handler(request: httpx.Request) -> httpx.Response:
+    url = urlsplit(str(request.url))
+    qs = {k: v[0] for k, v in parse_qs(url.query).items()}
+    body = json.loads(request.content) if request.content else {}
+    if url.hostname == "api.scryfall.com":
+        if url.path == "/cards/collection":
+            data, missing = [], []
+            for ident in body["identifiers"]:
+                card = BY_ORACLE.get(ident.get("oracle_id")) or next(
+                    (c for n, c in CARDS.items() if ident.get("name", "").lower() in (n.lower(),)), None)
+                (data.append(card) if card else missing.append(ident))
+            return httpx.Response(200, json={"data": data, "not_found": missing})
+        if url.path == "/cards/named":
+            card = next((c for n, c in CARDS.items() if qs["fuzzy"].lower() in n.lower()), None)
+            return httpx.Response(200, json=card) if card else httpx.Response(404, json={"details": "No card"})
+        if url.path == "/cards/search":
+            q = qs.get("q", "")
+            if q.startswith("otag:"):
+                tag = q.split()[0][5:]
+                cards = [BY_ORACLE[o] for o in TAGS.get(tag, [])]
+            else:
+                cards = [c for c in CARDS.values() if q.lower() in c["oracle_text"].lower() or "*" in q]
+            if not cards:
+                return httpx.Response(404, json={"details": "Your query didn't match any cards."})
+            return httpx.Response(200, json={"total_cards": len(cards), "has_more": False, "data": cards})
+    if url.hostname == "backend.commanderspellbook.com":
+        names = {c["card"] for c in body.get("commanders", []) + body.get("main", [])}
+        if url.path == "/find-my-combos/":
+            url = url._replace(path="/find-my-combos")
+        if url.path == "/find-my-combos":
+            included = [combo("1-2", ["Jace, Test", "Sol Ring"])] if {"Jace, Test", "Sol Ring"} <= names else []
+            almost = [combo("1-3", ["Jace, Test", "Goblin Guide"]), combo("1-4", ["Jace, Test", "Black Lotus"])]
+            almost = [c for c in almost if not {u["card"]["name"] for u in c["uses"]} <= names]
+            return httpx.Response(200, json={"results": {"identity": "WUBR", "included": included,
+                                                         "almostIncluded": almost}})
+        if url.path == "/estimate-bracket":
+            cards = [{"card": {"name": n}, "gameChanger": n == "Jace, Test", "massLandDenial": n == "Armageddon",
+                      "extraTurn": False} for n in names]
+            combos = [{"combo": combo("1-2", ["Jace, Test", "Sol Ring"]), "definitelyTwoCard": True}] \
+                if {"Jace, Test", "Sol Ring"} <= names else []
+            return httpx.Response(200, json={"bracketTag": "S", "cards": cards, "combos": combos})
+    if url.hostname == "json.edhrec.com":
+        if url.path == "/pages/commanders/jace-test.json":
+            return httpx.Response(200, json={
+                "tag_counts": [{"value": "Spellslinger", "slug": "spellslinger", "count": 50}],
+                "similar": ["Other Jace"], "creature": 20, "land": 36,
+                "container": {"json_dict": {
+                    "card": {"name": "Jace, Test", "num_decks": 1000, "rank": 42, "salt": 1.2},
+                    "cardlists": [
+                        {"header": "High Synergy Cards", "cardviews": [
+                            {"name": "Expressive Iteration", "synergy": 0.5, "num_decks": 500, "potential_decks": 1000},
+                            {"name": "Black Lotus", "synergy": 0.1, "num_decks": 10, "potential_decks": 1000}]},
+                        {"header": "Top Cards", "cardviews": [
+                            {"name": "Sol Ring", "synergy": 0.0, "num_decks": 990, "potential_decks": 1000}]},
+                    ]}},
+            })
+        if url.path == "/pages/average-decks/jace-test.json":
+            return httpx.Response(200, json={"deck": {"commander": ["Jace, Test"], "cards": {
+                "Artifact": [["Sol Ring", 1], ["Black Lotus", 1]], "Land": [["Island", 30]]}}})
+        return httpx.Response(404, json={})
+    return httpx.Response(404, json={"error": f"unmocked {request.url}"})
+
+
+def transport() -> httpx.MockTransport:
+    return httpx.MockTransport(handler)

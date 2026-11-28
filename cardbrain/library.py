@@ -8,6 +8,8 @@ import sqlite3
 from collections import OrderedDict
 from typing import Any
 
+from .query import RARITY_SQL, SORTS, QueryError, compile_query
+
 COLORS = "WUBRG"
 TYPE_ORDER = ("Creature", "Planeswalker", "Battle", "Instant", "Sorcery", "Artifact", "Enchantment", "Land")
 BOARD_ORDER = ("commander", "main", "sideboard", "maybeboard", "binder")
@@ -62,6 +64,7 @@ def _locations(conn: sqlite3.Connection, scryfall_ids: list[str]) -> dict[str, l
 def search_library(
     conn: sqlite3.Connection,
     *,
+    query: str | None = None,
     text: str | None = None,
     name: str | None = None,
     type_contains: str | None = None,
@@ -73,12 +76,19 @@ def search_library(
     rarity: str | None = None,
     source_id: int | None = None,
     exclude_decks: bool = False,
+    sort: str | None = None,
+    verbose: bool = True,
+    images: bool = False,
     limit: int = 50,
     offset: int = 0,
 ) -> dict[str, Any]:
     where: list[str] = []
     params: list[Any] = []
 
+    compiled = compile_query(query) if query else None
+    if compiled:
+        where.append(compiled.where)
+        params += compiled.params
     if text:
         q = _fts_query(text)
         if q:
@@ -106,7 +116,7 @@ def search_library(
         where.append("c.cmc <= ?")
         params.append(cmc_max)
     if legal_in:
-        where.append("json_extract(c.legalities, '$.' || ?) IN ('legal', 'restricted')")
+        where.append("json_extract(COALESCE(c.legalities, o.legalities), '$.' || ?) IN ('legal', 'restricted')")
         params.append(legal_in.lower())
     if rarity:
         where.append("c.rarity = ?")
@@ -120,27 +130,53 @@ def search_library(
         entry_filter.append("s.kind = 'list'")
     entry_sql = (" AND " + " AND ".join(entry_filter)) if entry_filter else ""
 
+    sort_key = (sort or (compiled.order if compiled else None) or "name").lower()
+    if sort_key not in SORTS:
+        raise QueryError(f"Tri inconnu : {sort_key}. Valeurs : {', '.join(sorted(SORTS))}")
+    descending = compiled.descending if compiled and compiled.descending is not None else sort_key in (
+        "qty", "quantity", "power", "pow", "toughness", "rarity", "eur", "price", "usd")
+    order_sql = ", ".join(f"{part} DESC" if descending and "IS NULL" not in part else part
+                          for part in SORTS[sort_key].split(", "))
+
     sql = f"""
-        SELECT COALESCE(c.oracle_id, c.name) AS key, MIN(c.name) AS name, MAX(c.printed_name) AS printed_name,
-               MAX(c.mana_cost) AS mana_cost, MAX(c.cmc) AS cmc, MAX(c.type_line) AS type_line,
-               MAX(c.oracle_text) AS oracle_text, MAX(c.color_identity) AS color_identity,
-               MAX(c.game_changer) AS game_changer, SUM(e.quantity) AS quantity,
-               GROUP_CONCAT(DISTINCT c.scryfall_id) AS printings
-        FROM cards c
-        JOIN entries e ON e.scryfall_id = c.scryfall_id
-        JOIN sources s ON s.id = e.source_id
-        WHERE {' AND '.join(where) if where else '1'}{entry_sql}
-        GROUP BY key
-        ORDER BY name COLLATE NOCASE
+        SELECT * FROM (
+            SELECT COALESCE(c.oracle_id, c.name) AS key, MIN(c.name) AS name, MAX(c.printed_name) AS printed_name,
+                   MAX(COALESCE(c.mana_cost, o.mana_cost)) AS mana_cost, MAX(COALESCE(c.cmc, o.cmc)) AS cmc,
+                   MAX(COALESCE(c.type_line, o.type_line)) AS type_line,
+                   MAX(COALESCE(c.oracle_text, o.oracle_text)) AS oracle_text,
+                   MAX(c.color_identity) AS color_identity, MAX(COALESCE(c.power, o.power)) AS power,
+                   MAX(COALESCE(c.toughness, o.toughness)) AS toughness,
+                   MAX(COALESCE(o.game_changer, c.game_changer)) AS game_changer,
+                   MAX(o.edhrec_rank) AS edhrec_rank, MAX(o.keywords) AS keywords,
+                   MIN(COALESCE(c.price_eur, o.price_eur)) AS price_eur, MIN(o.price_usd) AS price_usd,
+                   MAX({RARITY_SQL}) AS rarity_num,
+                   MAX({_num_expr('COALESCE(c.power, o.power)')}) AS power_num,
+                   MAX({_num_expr('COALESCE(c.toughness, o.toughness)')}) AS toughness_num,
+                   SUM(e.quantity) AS quantity, MAX(c.oracle_id) AS oracle_id,
+                   MAX(COALESCE(c.image_url, o.image_url)) AS image_url, MAX(c.printed_text) AS printed_text,
+                   GROUP_CONCAT(DISTINCT c.scryfall_id) AS printings
+            FROM cards c
+            LEFT JOIN oracle_cards o ON o.oracle_id = c.oracle_id
+            JOIN entries e ON e.scryfall_id = c.scryfall_id
+            JOIN sources s ON s.id = e.source_id
+            WHERE {' AND '.join(where) if where else '1'}{entry_sql}
+            GROUP BY key
+        )
+        ORDER BY {order_sql}, name COLLATE NOCASE
     """
     rows = conn.execute(sql, params).fetchall()
     total = len(rows)
-    page = rows[offset: offset + max(1, min(limit, 200))]
+    page = rows[offset: offset + max(1, min(limit, 500))]
     printings = [p for r in page for p in r["printings"].split(",")]
     locs = _locations(conn, printings)
+    tags = _tags_for(conn, [r["oracle_id"] for r in page if r["oracle_id"]])
     cards = []
     for r in page:
         locations = [loc for p in r["printings"].split(",") for loc in locs.get(p, [])]
+        if not verbose:
+            cards.append(_compact({"name": r["name"], "mana_cost": r["mana_cost"], "type_line": r["type_line"],
+                                   "quantity": r["quantity"]}))
+            continue
         cards.append(_compact({
             "name": r["name"],
             "printed_name": r["printed_name"] if r["printed_name"] != r["name"] else None,
@@ -148,12 +184,37 @@ def search_library(
             "cmc": r["cmc"],
             "type_line": r["type_line"],
             "oracle_text": r["oracle_text"],
+            "power": r["power"], "toughness": r["toughness"],
             "color_identity": r["color_identity"] or "C",
+            "keywords": json.loads(r["keywords"]) if r["keywords"] else None,
+            "tags": tags.get(r["oracle_id"]),
+            "edhrec_rank": r["edhrec_rank"],
+            "price_eur": r["price_eur"],
             "game_changer": bool(r["game_changer"]) or None,
             "quantity": r["quantity"],
             "locations": locations,
+            "image_url": r["image_url"] if images else None,
+            "printed_text": r["printed_text"] if images else None,
         }))
     return {"total": total, "offset": offset, "returned": len(cards), "cards": cards}
+
+
+def _num_expr(col: str) -> str:
+    return f"(CASE WHEN {col} GLOB '[0-9]*' OR {col} GLOB '-[0-9]*' THEN CAST({col} AS REAL) END)"
+
+
+def _tags_for(conn: sqlite3.Connection, oracle_ids: list[str]) -> dict[str, list[str]]:
+    if not oracle_ids:
+        return {}
+    out: dict[str, list[str]] = {}
+    for i in range(0, len(oracle_ids), 500):
+        batch = oracle_ids[i:i + 500]
+        for r in conn.execute(
+            f"SELECT oracle_id, tag FROM card_tags WHERE oracle_id IN ({', '.join('?' * len(batch))}) ORDER BY tag",
+            batch,
+        ):
+            out.setdefault(r["oracle_id"], []).append(r["tag"])
+    return out
 
 
 def _find_printings(conn: sqlite3.Connection, ref: str) -> list[sqlite3.Row]:
@@ -246,14 +307,14 @@ def _resolve_source(conn: sqlite3.Connection, ref: str | int) -> sqlite3.Row | N
     return rows[0] if len(rows) == 1 else None
 
 
-def get_source_contents(conn: sqlite3.Connection, ref: str | int) -> dict[str, Any] | None:
+def get_source_contents(conn: sqlite3.Connection, ref: str | int, images: bool = False) -> dict[str, Any] | None:
     src = _resolve_source(conn, ref)
     if not src:
         return None
     deck = conn.execute("SELECT * FROM decks WHERE source_id = ?", (src["id"],)).fetchone()
     rows = conn.execute(
         """SELECT e.board, e.quantity, e.finish, c.name, c.printed_name, c.mana_cost, c.cmc, c.type_line,
-                  c.color_identity, c.set_code, c.collector_number, c.price_eur
+                  c.color_identity, c.set_code, c.collector_number, c.price_eur, c.image_url
            FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id
            WHERE e.source_id = ? ORDER BY c.cmc, c.name""",
         (src["id"],),
@@ -268,6 +329,7 @@ def get_source_contents(conn: sqlite3.Connection, ref: str | int) -> dict[str, A
             "mana_cost": r["mana_cost"], "type_line": r["type_line"],
             "set": r["set_code"], "number": r["collector_number"],
             "foil": True if r["finish"] in ("foil", "etched") else None,
+            "image_url": r["image_url"] if images else None,
         }))
     ordered_boards = {
         b: {t: cards for t, cards in boards[b].items() if cards}
@@ -359,3 +421,13 @@ def library_stats(conn: sqlite3.Connection) -> dict[str, Any]:
         "sources": conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0],
         "last_sync": dict(last_run) if last_run else None,
     })
+
+
+def role_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """Owned copies per functional tag (Scryfall Tagger), most common first."""
+    rows = conn.execute(
+        "SELECT ct.tag, SUM(e.quantity) AS n FROM card_tags ct "
+        "JOIN cards c ON c.oracle_id = ct.oracle_id JOIN entries e ON e.scryfall_id = c.scryfall_id "
+        "GROUP BY ct.tag ORDER BY n DESC"
+    ).fetchall()
+    return {r["tag"]: r["n"] for r in rows}

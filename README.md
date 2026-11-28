@@ -16,22 +16,60 @@ Pont auto-hébergé entre **Mythic Tools** (tes decks et classeurs Magic) et **C
                                                 └── Playwright ─► mythic.tools
 ```
 
-## Ce que Claude peut faire (v1)
+## Ce que Claude peut faire
 
 | Outil MCP | Rôle |
 |---|---|
-| `library_stats` | Vue d'ensemble : cartes uniques, exemplaires, valeur, répartition par couleur/type, dernière synchro |
+| `library_stats` | Vue d'ensemble : cartes uniques, exemplaires, valeur, répartition par couleur, type et **rôle** (ramp, removal…) |
 | `list_sources` | Decks et classeurs synchronisés (format, commandant, couleurs, état) |
-| `search_library` | Recherche dans tes cartes : texte de règles (EN + FR), nom, type, identité couleur (règle Commander), CMC, légalité, rareté… avec l'emplacement de chaque exemplaire |
-| `get_card` | Fiche complète d'une carte possédée (texte EN/FR, faces, légalités, impressions, emplacements) |
+| `search_library` | Recherche dans **tes** cartes avec la **syntaxe Scryfall** (voir ci-dessous) : texte, types, couleurs, identité, mots-clés, **rôles fonctionnels**, prix, popularité EDHREC, emplacement des exemplaires |
+| `get_card` | Fiche complète d'une carte (possédée ou non) : texte EN/FR, tags, rang EDHREC, prix, où sont tes exemplaires |
 | `get_deck` | Contenu d'un deck / classeur, par board et par type |
-| `check_cards` | Vérifie une decklist : possédé / manquant / ambigu |
+| `check_cards` | Vérifie rapidement une liste : possédé / manquant / ambigu |
+| `analyze_deck` | Analyse complète d'un deck synchronisé ou d'une decklist : légalité, courbe, symboles vs sources de mana, rôles vs fourchettes Commander, **bracket officiel** (game changers, MLD, tours supplémentaires, combos à 2 cartes), combos, valeur et coût des cartes manquantes |
+| `find_combos` | Combos Commander Spellbook présents, et **à une carte près** (en indiquant si tu possèdes la pièce manquante) ; aussi sur **toute ta bibliothèque** pour un commandant |
+| `scryfall_search` | Recherche dans **toutes** les cartes Magic (syntaxe Scryfall complète), avec ce que tu possèdes déjà |
+| `edhrec_commander` | Thèmes, commandants similaires et cartes recommandées (synergie, taux d'inclusion) pour un commandant, marquées possédées ou non |
+| `edhrec_average_deck` | Deck moyen EDHREC d'un commandant et la part que tu possèdes déjà |
 | `trigger_sync` | Relance une synchronisation |
 
-Exemple de demande : *« Construis-moi un deck Commander autour de Niv-Mizzet avec uniquement des cartes
-que je possède, et dis-moi ce qu'il faudrait acheter pour l'améliorer. »*
+Exemple : *« Construis-moi un deck Commander autour de Niv-Mizzet avec mes cartes, vise le bracket 3, et
+dis-moi ce qu'il faudrait acheter pour moins de 30 €. »*
 
-**Limite actuelle** : seuls les liens **partagés** (visibilité « non répertorié » ou « public ») sont lisibles,
+### Recherche façon Scryfall (dans ta bibliothèque)
+
+Claude ne lit jamais toute ta collection : il cherche directement ce qu'il lui faut.
+
+| Exemple | Signification |
+|---|---|
+| `otag:removal id<=ur f:commander` | removal jouable sous un commandant izzet |
+| `(otag:ramp or otag:mana-rock) -t:land order:edhrec` | ramp hors terrains, par popularité |
+| `o:"whenever you cast" t:creature mv<=3` | texte de règles (EN ; aussi `o:/regex/`) |
+| `kw:flying pow>=4 r>=rare` | mot-clé, force, rareté |
+| `is:commander` `is:gamechanger` `is:partner` | propriétés |
+| `in:binder qty>=2` `deck:Jace board:main` | où sont les exemplaires |
+| `eur<2` `edhrec<1000` | prix, popularité |
+
+Rôles disponibles (`otag:`, tags de Scryfall Tagger) : ramp, mana-rock, mana-dork, land-ramp, cost-reducer,
+mana-doubler, draw, card-advantage, cantrip, loot, wheel, tutor, removal, creature-removal, artifact-removal,
+enchantment-removal, board-wipe, counterspell, bounce, graveyard-hate, protection, recursion, reanimate,
+sac-outlet, blink, clone, copy, anthem, lord, gives-haste, untapper, discard, mill, self-mill, burn, lifegain,
+fog, extra-turn, mass-land-denial, alternate-win-condition.
+
+La même recherche est disponible dans l'onglet **Cartes** de l'interface.
+
+### Sources de données
+
+- **Mythic Tools** : tes decks et classeurs (liens partagés).
+- **[Scryfall](https://scryfall.com/docs/api)** : mots-clés, prix EUR, rang EDHREC, game changers, recherche globale,
+  et tags fonctionnels ([Tagger](https://tagger.scryfall.com/)). Cartes enrichies chaque jour, tags chaque semaine
+  (~10 min en arrière-plan).
+- **[Commander Spellbook](https://commanderspellbook.com/)** : combos et estimation de bracket.
+- **[EDHREC](https://edhrec.com/)** : recommandations par commandant (pages JSON publiques, non officielles).
+
+Les réponses externes sont mises en cache (6 à 24 h) et les appels espacés pour rester polis avec ces services.
+
+**Limite actuelle de la synchro** : seuls les liens **partagés** (visibilité « non répertorié » ou « public ») sont lisibles,
 car le service n'est pas connecté à ton compte. La collection complète, les decks privés et l'écriture
 dans Mythic Tools viendront avec ta session (v2/v3, voir la feuille de route).
 
@@ -48,7 +86,7 @@ Le script :
 - installe Chromium headless et ses bibliothèques système (Playwright) ;
 - crée l'utilisateur système `cardbrain`, les données dans `/var/lib/cardbrain` ;
 - crée `/etc/cardbrain/cardbrain.env` avec les URLs `cardbrain.lululu.fr` / `adm-cardbrain.lululu.fr`
-  et un **mot de passe admin aléatoire** (affiché à la fin) ;
+ ;
 - installe et démarre le service systemd `cardbrain`, avec sandboxing (désactivé automatiquement si le
   conteneur LXC ne le permet pas) ;
 - active les **mises à jour automatiques** (voir ci-dessous).
@@ -135,8 +173,8 @@ adm-cardbrain.lululu.fr {
 1. *Paramètres → Connecteurs → Ajouter un connecteur personnalisé*.
 2. URL : `https://cardbrain.lululu.fr/mcp`.
 3. Authentification : connexion OAuth avec enregistrement automatique (« Register automatically »).
-4. claude.ai ouvre la page de consentement sur `adm-cardbrain.lululu.fr` (via ton bastion, avec le
-   mot de passe admin) : clique sur **Autoriser**.
+4. claude.ai ouvre la page de consentement sur `adm-cardbrain.lululu.fr` (via ton bastion) :
+   clique sur **Autoriser**.
 
 ### Claude Code
 Crée un token dans *Accès Claude* de l'interface, puis :
@@ -155,7 +193,8 @@ claude mcp add --transport http cardbrain https://cardbrain.lululu.fr/mcp   --he
 - **Tokens stockés hachés** (SHA-256), révocables depuis l'interface (tokens statiques et clients OAuth).
 - **Scopes** : `cardbrain:read` toujours accordé ; `cardbrain:write` (pour la future écriture) seulement
   si tu coches la case au consentement.
-- **Admin** : CSRF sur tous les formulaires, CSP stricte, `X-Frame-Options: DENY`, Basic Auth optionnelle.
+- **Admin** : protégé par le bastion (pas de login propre), CSRF sur tous les formulaires, CSP stricte,
+  `X-Frame-Options: DENY`.
 - **Public** : contrôle des en-têtes Host/Origin (protection DNS rebinding), limitation de débit par IP.
 - **Mythic Tools** : une page à la fois, uniquement les liens que tu as ajoutés, 1×/jour par défaut.
 

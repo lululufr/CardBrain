@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import uvicorn
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -14,8 +16,7 @@ from .config import Settings, get_settings
 from .db import Database
 from .mcp_server import build_public_app
 from .mythic.fetcher import MythicFetcher
-from .oauth import CardBrainOAuthProvider
-from .sync import SyncService
+from .services import build_services
 
 log = logging.getLogger("cardbrain")
 
@@ -26,16 +27,22 @@ async def serve(settings: Settings) -> None:
     db.init()
 
     fetcher = MythicFetcher(headless=settings.browser_headless, timeout_seconds=settings.fetch_timeout_seconds)
-    sync = SyncService(db, fetcher)
-    provider = CardBrainOAuthProvider(db, settings)
+    svc = build_services(settings, db, fetcher)
 
-    public_app = build_public_app(settings, db, provider, sync)
-    admin_app = build_admin_app(settings, db, provider, sync)
+    public_app = build_public_app(svc)
+    admin_app = build_admin_app(svc)
+
+    async def daily() -> None:
+        await svc.sync.run(trigger="schedule")
+        await svc.enricher.daily()
 
     scheduler = AsyncIOScheduler(timezone=settings.timezone)
-    scheduler.add_job(sync.run, CronTrigger.from_crontab(settings.sync_cron, timezone=settings.timezone),
-                      kwargs={"trigger": "schedule"}, id="daily-sync", max_instances=1, coalesce=True)
-    scheduler.add_job(provider.purge_expired, "interval", hours=1, id="purge-oauth")
+    scheduler.add_job(daily, CronTrigger.from_crontab(settings.sync_cron, timezone=settings.timezone),
+                      id="daily-sync", max_instances=1, coalesce=True)
+    scheduler.add_job(svc.provider.purge_expired, "interval", hours=1, id="purge-oauth")
+    # Shortly after start: fill in Scryfall data and functional tags if missing or stale.
+    scheduler.add_job(svc.enricher.daily, "date",
+                      run_date=datetime.now(ZoneInfo(settings.timezone)) + timedelta(seconds=20), id="startup-enrich")
     scheduler.start()
 
     proxy = {"proxy_headers": settings.trust_proxy_headers, "forwarded_allow_ips": "*"}
@@ -55,10 +62,12 @@ async def serve(settings: Settings) -> None:
     finally:
         scheduler.shutdown(wait=False)
         await fetcher.stop()
+        await svc.aclose()
 
 
 def run() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per Scryfall page is too noisy
     try:
         asyncio.run(serve(get_settings()))
     except KeyboardInterrupt:

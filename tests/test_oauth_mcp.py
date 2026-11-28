@@ -22,8 +22,8 @@ MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": 
 
 
 @pytest.fixture
-def public(settings, db, provider, sync):
-    app = build_public_app(settings, db, provider, sync)
+def public(svc):
+    app = build_public_app(svc)
     with TestClient(app, base_url="https://cards.example.com") as client:
         yield client
 
@@ -129,7 +129,7 @@ def test_full_oauth_flow_then_tools(public, provider, seeded):
     stats = _call_tool(public, tokens["access_token"], "library_stats", {})
     assert stats["sources"] == 2 and stats["copies"] == 8
 
-    found = _call_tool(public, tokens["access_token"], "search_library", {"color_identity_within": "UR", "text": "library"})
+    found = _call_tool(public, tokens["access_token"], "search_library", {"query": "id<=ur o:library"})
     assert [c["name"] for c in found["cards"]] == ["Expressive Iteration"]
 
     deck = _call_tool(public, tokens["access_token"], "get_deck", {"deck": "Jace"})
@@ -170,8 +170,8 @@ def test_denied_consent_returns_access_denied(public, provider):
     assert query["error"] == ["access_denied"] and "code" not in query
 
 
-def test_static_token_and_revocation(public, settings, db, provider, sync, seeded):
-    admin = TestClient(build_admin_app(settings, db, provider, sync), base_url="https://admin.example.internal")
+def test_static_token_and_revocation(public, svc, db, seeded):
+    admin = TestClient(build_admin_app(svc), base_url="https://admin.example.internal")
     admin.get("/")
     csrf = admin.cookies["cb_csrf"]
     page = admin.post("/tokens", data={"csrf": csrf, "name": "Claude Code"})
@@ -184,9 +184,9 @@ def test_static_token_and_revocation(public, settings, db, provider, sync, seede
     assert _initialize(public, token).status_code == 401
 
 
-def test_revoking_client_kills_its_tokens(public, settings, db, provider, sync):
+def test_revoking_client_kills_its_tokens(public, svc, provider):
     client_id, tokens, _, _ = _login(public, provider)
-    admin = TestClient(build_admin_app(settings, db, provider, sync), base_url="https://admin.example.internal")
+    admin = TestClient(build_admin_app(svc), base_url="https://admin.example.internal")
     admin.get("/access")
     admin.post(f"/clients/{client_id}/revoke", data={"csrf": admin.cookies["cb_csrf"]})
     assert _initialize(public, tokens["access_token"]).status_code == 401
