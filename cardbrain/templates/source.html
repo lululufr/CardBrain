@@ -62,6 +62,27 @@
 </section>
 {% endif %}
 
+{% if game_stats or (changes and changes.added is defined) %}
+<section class="block">
+  {% if game_stats %}
+  <h2>Parties (Mythic Tools)</h2>
+  <dl class="kv">
+    {% for key, label in [("games", "Parties"), ("wins", "Victoires"), ("losses", "Défaites"), ("draws", "Nulles"), ("rate", "Taux de victoire")] %}
+    {% if game_stats.get(key) is not none and game_stats.get(key) is not mapping %}<dt>{{ label }}</dt><dd>{{ game_stats.get(key) }}{% if key == "rate" %} %{% endif %}</dd>{% endif %}
+    {% endfor %}
+  </dl>
+  {% endif %}
+  {% if changes and changes.added is defined %}
+  <h2 class="{{ 'mt10' if game_stats }}">Derniers changements</h2>
+  <p class="hint mt0">Entre le {{ changes["from"]|dt }} et le {{ changes.to|dt }}</p>
+  <ul class="small">
+    {% for c in changes.added %}<li class="up">+{{ c.quantity }} {{ c.name }}{% if c.board not in ("main", "binder") %} ({{ fr.board.get(c.board, c.board)|lower }}){% endif %}</li>{% endfor %}
+    {% for c in changes.removed %}<li class="down">−{{ c.quantity }} {{ c.name }}{% if c.board not in ("main", "binder") %} ({{ fr.board.get(c.board, c.board)|lower }}){% endif %}</li>{% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endif %}
+
 {% for board, groups in (src.boards or {}).items() %}
 <h2 class="section-title">{{ fr.board.get(board, board) }} · {{ src.counts[board] }}</h2>
 <div class="rows">

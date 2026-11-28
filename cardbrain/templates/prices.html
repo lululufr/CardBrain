@@ -78,5 +78,74 @@
 <p class="hint mt0">Cartes de valeur qui ne sont dans aucun deck : candidates à l'échange ou à la revente.</p>
 <div class="rows mt10">{% for c in report.valuable_in_binders %}{{ price_row(c, c.total_eur|eur) }}{% endfor %}</div>
 
+<h2 class="section-title" id="wishlist">Liste de souhaits</h2>
+<section class="block">
+  <form method="post" action="/wishlist" class="field-row">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="text" name="card" required placeholder="Carte (français ou anglais)">
+    <input type="text" name="target" inputmode="decimal" placeholder="Prix cible €" class="narrow-input">
+    <button type="submit">Ajouter</button>
+  </form>
+  <p class="hint">Tu reçois une notification quand le prix descend sous ta cible. Claude peut aussi y ajouter les achats qu'il te conseille.</p>
+</section>
+{% if wishlist %}
+<div class="rows">
+  {% for w in wishlist %}
+  <div class="row">
+    {% if w.image_url %}<img class="thumb" src="{{ w.image_url|thumb }}" alt="" loading="lazy">{% else %}<span class="thumb"></span>{% endif %}
+    <span class="minw0">
+      <span class="name">{{ w.name_fr or w.name }}</span>
+      <span class="sub">{% if w.target_eur is defined %}cible {{ w.target_eur|eur }}{% else %}sans cible{% endif %}{% if w.owned %} · déjà ×{{ w.owned }}{% endif %}{% if w.note %} · {{ w.note }}{% endif %}</span>
+    </span>
+    <span class="right">
+      <span class="{{ 'up' if w.below_target }}">{{ w.price_eur|eur }}</span>
+      <form method="post" action="/wishlist/{{ w.id }}/delete"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger small" aria-label="Retirer">×</button></form>
+    </span>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+<div class="block-head section-title" id="alerts">
+  <h2>Alertes</h2>
+  {% if notes %}<form method="post" action="/alerts/read"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary small">Tout marquer comme lu</button></form>{% endif %}
+</div>
+{% if notes %}
+<div class="rows">
+  {% for n in notes %}
+  <a class="row no-thumb" href="{{ n.url or '/prices' }}">
+    <span class="minw0"><span class="name">{% if not n.read %}<span class="dot-inline"></span>{% endif %}{{ n.title }}</span><span class="sub">{{ n.body }}</span></span>
+    <span class="right sub">{{ n.created_at|dt }}</span>
+  </a>
+  {% endfor %}
+</div>
+{% else %}<p class="muted small">Aucune alerte pour l'instant.</p>{% endif %}
+
+<section class="block mt10">
+  <h2>Notifications sur ce téléphone</h2>
+  <p class="small mt0">{{ devices }} appareil(s) abonné(s).</p>
+  <div class="actions">
+    <button type="button" class="small" data-push-enable>Activer les notifications</button>
+    <form method="post" action="/alerts/test"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary small">Tester</button></form>
+  </div>
+  <p class="hint">Sur iPhone, ajoute d'abord CardBrain à l'écran d'accueil (Partager → Sur l'écran d'accueil), puis active depuis l'application installée.</p>
+  <h2 class="mt10">Seuils</h2>
+  <form method="post" action="/alerts/settings" class="thresholds">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Carte possédée : variation d'au moins <input type="text" inputmode="decimal" name="card_pct" value="{{ alert_cfg.alert_card_pct|round(1) }}"> % en un jour</label>
+    <label>… et valant au moins <input type="text" inputmode="decimal" name="card_min_eur" value="{{ alert_cfg.alert_card_min_eur|round(2) }}"> €</label>
+    <label>Collection : variation d'au moins <input type="text" inputmode="decimal" name="value_pct" value="{{ alert_cfg.alert_value_pct|round(1) }}"> % en un jour</label>
+    <button type="submit" class="secondary small">Enregistrer</button>
+  </form>
+</section>
+
+<section class="block">
+  <h2>Historique de prix</h2>
+  {% if backfilling %}<p class="small mt0" data-autorefresh>Import en cours depuis MTGJSON…</p>
+  {% elif backfilled %}<p class="small mt0">90 jours d'historique importés de MTGJSON le {{ backfilled|dt }}.</p>
+  {% else %}<p class="small mt0">Importe les 90 derniers jours de prix (MTGJSON) pour avoir des courbes tout de suite. Lancé automatiquement à la première nuit.</p>{% endif %}
+  <form method="post" action="/prices/backfill"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary small" {% if backfilling %}disabled{% endif %}>Importer 90 jours d'historique</button></form>
+</section>
+
 <p class="hint">Prix Cardmarket (tendance, en euros) relevés chaque jour via Scryfall. Demande à Claude « comment évoluent mes prix ? » pour une analyse.</p>
 {% endblock %}

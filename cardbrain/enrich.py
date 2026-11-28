@@ -32,11 +32,14 @@ def _float(v: Any) -> float | None:
 
 
 class Enricher:
-    def __init__(self, db: Database, scryfall: Scryfall):
+    def __init__(self, db: Database, scryfall: Scryfall, data_dir=None):
         self.db = db
         self.scryfall = scryfall
+        self.data_dir = data_dir
         self.running_tags = False
         self.running_french = False
+        self.running_backfill = False
+        self.on_snapshot = None  # async callback run after each price snapshot (alerts)
 
     # --- oracle data ---------------------------------------------------------------------------
 
@@ -140,25 +143,35 @@ class Enricher:
                 "usd = excluded.usd, usd_foil = excluded.usd_foil",
                 rows,
             )
-            self._record_value(conn, day)
+            record_value(conn, day)
+            wish = [r[0] for r in conn.execute("SELECT oracle_id FROM wishlist")]
         log.info("price snapshot %s: %s printings", day, len(rows))
+        if wish:  # wishlist cards are usually not owned: refresh their (cheapest printing) price too
+            cards, _ = await self.scryfall.collection([{"oracle_id": o} for o in wish])
+            with self.db.tx() as conn:
+                upsert_oracle_cards(conn, cards)
+        if self.on_snapshot:
+            try:
+                await self.on_snapshot()
+            except Exception:
+                log.exception("price alerts failed")
         return len(rows)
 
-    def _record_value(self, conn, day: str) -> None:
-        from .prices import UNIT_PRICE_SQL
+    # --- MTGJSON backfill ----------------------------------------------------------------------
 
-        row = conn.execute(f"""
-            SELECT ROUND(SUM(e.quantity * COALESCE({UNIT_PRICE_SQL}, 0)), 2) AS value,
-                   SUM(e.quantity) AS copies, COUNT(DISTINCT COALESCE(c.oracle_id, c.name)) AS uniq
-            FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id
-            LEFT JOIN price_history ph ON ph.scryfall_id = e.scryfall_id AND ph.day = ?
-        """, (day,)).fetchone()
-        conn.execute(
-            "INSERT INTO value_history (day, value_eur, copies, unique_cards) VALUES (?, ?, ?, ?) "
-            "ON CONFLICT (day) DO UPDATE SET value_eur = excluded.value_eur, copies = excluded.copies, "
-            "unique_cards = excluded.unique_cards",
-            (day, row["value"] or 0, row["copies"] or 0, row["uniq"] or 0),
-        )
+    async def backfill_history(self, data_dir) -> dict[str, Any]:
+        import asyncio
+
+        from .mtgjson import backfill
+
+        if self.running_backfill:
+            return {"running": True}
+        self.running_backfill = True
+        try:
+            return await asyncio.to_thread(backfill, self.db, data_dir)
+        finally:
+            self.running_backfill = False
+
 
     # --- tags -----------------------------------------------------------------------------------
 
@@ -211,6 +224,15 @@ class Enricher:
 
     async def daily(self) -> None:
         await self.after_sync()
+        if self.data_dir is not None:
+            with self.db.tx() as conn:
+                done = conn.execute("SELECT 1 FROM app_settings WHERE key = 'mtgjson_backfill'").fetchone()
+                owned = conn.execute("SELECT 1 FROM entries LIMIT 1").fetchone()
+            if owned and not done:
+                try:
+                    await self.backfill_history(self.data_dir)
+                except Exception:
+                    log.exception("MTGJSON backfill failed (will retry tomorrow)")
         await self.refresh_tags()
 
     def status(self) -> dict[str, Any]:
@@ -238,3 +260,21 @@ class Enricher:
             "price_history_since": prices[1],
             "last_price_snapshot": prices[2],
         }
+
+
+def record_value(conn, day: str) -> None:
+    """Total library value for one day, from that day's prices (Mythic price as fallback)."""
+    from .prices import UNIT_PRICE_SQL
+
+    row = conn.execute(f"""
+        SELECT ROUND(SUM(e.quantity * COALESCE({UNIT_PRICE_SQL}, 0)), 2) AS value,
+               SUM(e.quantity) AS copies, COUNT(DISTINCT COALESCE(c.oracle_id, c.name)) AS uniq
+        FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id
+        LEFT JOIN price_history ph ON ph.scryfall_id = e.scryfall_id AND ph.day = ?
+    """, (day,)).fetchone()
+    conn.execute(
+        "INSERT INTO value_history (day, value_eur, copies, unique_cards) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT (day) DO UPDATE SET value_eur = excluded.value_eur, copies = excluded.copies, "
+        "unique_cards = excluded.unique_cards",
+        (day, row["value"] or 0, row["copies"] or 0, row["uniq"] or 0),
+    )

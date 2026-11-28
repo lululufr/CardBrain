@@ -37,6 +37,12 @@ Pont auto-hébergé entre **Mythic Tools** (tes decks et classeurs Magic) et **C
 | `suggest_upgrades` | Plan d'amélioration : d'abord tes cartes, puis les meilleurs achats synergie/prix dans un budget, avec les coupes |
 | `suggest_commanders` | Les commandants que tu possèdes et que ta collection permet le mieux de construire |
 | `save_draft` / `list_drafts` / `get_draft` / `delete_draft` | Les decks que Claude te construit, conservés (avec versions) dans CardBrain |
+| `plan_deck_build` | Où prendre chaque carte d'un deck : classeurs d'abord, puis autres decks (nommés), le reste à acheter (avec prix) |
+| `card_availability` | Exemplaires libres dans les classeurs ou déjà engagés dans des decks |
+| `deck_changes` / `collection_changes` | Ce qui a changé dans un deck ou dans la collection entre deux synchronisations |
+| `deck_game_stats` | Parties, victoires et défaites enregistrées dans Mythic Tools |
+| `wishlist_add` / `wishlist` / `wishlist_remove` | Liste de souhaits avec prix cible (notification quand il est atteint) |
+| `price_alerts` / `set_alert_thresholds` | Alertes de prix récentes et seuils |
 | `price_report` | Valeur de la collection dans le temps, plus fortes hausses / baisses (pondérées par tes quantités, foil compris), cartes les plus chères, valeur qui dort dans les classeurs |
 | `price_history` | Historique quotidien du prix de chaque impression possédée d'une carte |
 | `trigger_sync` | Relance une synchronisation |
@@ -87,6 +93,15 @@ conseiller : ce qui monte, ce qui baisse, ce qui vaut la peine d'être échangé
 maintenant. L'historique commence au premier relevé : les variations apparaissent dès le deuxième jour.
 L'onglet **Prix** de l'interface montre la courbe de valeur, les variations sur 1, 7, 30 ou 90 jours et les
 cartes les plus chères.
+
+### Alertes et liste de souhaits
+
+Après chaque relevé de prix, CardBrain vérifie : les cartes que tu possèdes qui bougent fortement en un jour
+(15 % et 2 € par défaut), les cartes de ta liste de souhaits qui passent sous ton prix cible, et les variations de
+la collection entière. Les alertes apparaissent dans l'onglet Prix et arrivent en **notification** sur ton
+téléphone (bouton « Activer les notifications » ; sur iPhone, installe d'abord l'application sur l'écran
+d'accueil). Au premier passage nocturne, CardBrain importe aussi **90 jours d'historique** depuis
+[MTGJSON](https://mtgjson.com/) pour que les courbes soient utiles tout de suite.
 
 ### En français
 

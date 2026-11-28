@@ -78,11 +78,11 @@ def save_snapshot(conn: sqlite3.Connection, source_id: int, snap: Snapshot) -> N
             format_name = row["name"] if row else format_name
         conn.execute(
             "INSERT INTO decks (source_id, remote_id, name, format_id, format_name, colors, commander_oracle_id, "
-            "partner_oracle_id, companion_oracle_id, description, privacy, bracket, remote_updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "partner_oracle_id, companion_oracle_id, description, privacy, bracket, remote_updated_at, stats, games) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (source_id, d.remote_id, d.name, d.format_id, format_name, d.colors, d.commander_oracle_id,
              d.partner_oracle_id, d.companion_oracle_id, d.description, d.privacy, dumps(d.bracket),
-             d.remote_updated_at),
+             d.remote_updated_at, dumps(d.stats), dumps(d.games)),
         )
 
     conn.execute(
@@ -90,8 +90,28 @@ def save_snapshot(conn: sqlite3.Connection, source_id: int, snap: Snapshot) -> N
         "last_synced_at = ?, card_count = ? WHERE id = ?",
         (snap.name, snap.remote_user_id, snap.remote_id, now, snap.card_count, source_id),
     )
+    _snapshot(conn, source_id, snap, now)
     # Printings that left every source.
     conn.execute("DELETE FROM cards WHERE scryfall_id NOT IN (SELECT DISTINCT scryfall_id FROM entries)")
+
+
+def _snapshot(conn: sqlite3.Connection, source_id: int, snap: Snapshot, now: str) -> None:
+    """Keep the source contents whenever they change, for deck history and collection changes."""
+    import hashlib
+    import json
+
+    counts: dict[tuple[str, str], int] = {}
+    for e in snap.entries:
+        key = (e.board, e.card.name)
+        counts[key] = counts.get(key, 0) + e.quantity
+    content = sorted([board, name, qty] for (board, name), qty in counts.items())
+    raw = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
+    signature = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    last = conn.execute("SELECT signature FROM source_snapshots WHERE source_id = ? ORDER BY id DESC LIMIT 1",
+                        (source_id,)).fetchone()
+    if not last or last["signature"] != signature:
+        conn.execute("INSERT INTO source_snapshots (source_id, taken_at, signature, content) VALUES (?, ?, ?, ?)",
+                     (source_id, now, signature, raw))
 
 
 def mark_source_error(conn: sqlite3.Connection, source_id: int, message: str) -> None:

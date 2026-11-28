@@ -84,6 +84,8 @@ class DeckMeta:
     privacy: str | None
     bracket: dict[str, Any] | None
     remote_updated_at: str | None
+    stats: dict[str, Any] | None = None
+    games: list[Any] | None = None
 
 
 @dataclass
@@ -256,6 +258,8 @@ def parse_deck_payload(payload: dict[str, Any]) -> Snapshot:
         privacy=_str(deck.get("privacy")),
         bracket=bracket,
         remote_updated_at=_str(deck.get("updated_at")),
+        stats=_lean(deck.get("stats")) if isinstance(deck.get("stats"), dict) else None,
+        games=_lean((payload.get("games") or [])[:20]) if isinstance(payload.get("games"), list) else None,
     )
     return Snapshot(
         kind="deck",
@@ -265,6 +269,19 @@ def parse_deck_payload(payload: dict[str, Any]) -> Snapshot:
         entries=entries,
         deck=meta,
     )
+
+
+def _lean(value: Any, depth: int = 0) -> Any:
+    """Drop images and other heavy noise from Mythic game/stat payloads, keep the numbers and names."""
+    if depth > 6:
+        return None
+    if isinstance(value, dict):
+        return {k: _lean(v, depth + 1) for k, v in value.items()
+                if "image" not in k.lower() and "picture" not in k.lower() and not k.endswith("_uri")
+                and v not in (None, "", [], {})}
+    if isinstance(value, list):
+        return [_lean(v, depth + 1) for v in value[:50]]
+    return value
 
 
 def _compact_bracket(raw: Any) -> dict[str, Any] | None:

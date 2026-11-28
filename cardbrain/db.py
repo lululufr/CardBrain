@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -257,6 +257,49 @@ CREATE TABLE IF NOT EXISTS draft_versions (
     created_at  TEXT NOT NULL
 );
 
+-- Contents of every source at each sync where it changed (deck history, collection changes).
+CREATE TABLE IF NOT EXISTS source_snapshots (
+    id          INTEGER PRIMARY KEY,
+    source_id   INTEGER NOT NULL REFERENCES sources (id) ON DELETE CASCADE,
+    taken_at    TEXT NOT NULL,
+    signature   TEXT NOT NULL,
+    content     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS source_snapshots_source ON source_snapshots (source_id, id);
+
+-- Cards the user wants, with an optional target price.
+CREATE TABLE IF NOT EXISTS wishlist (
+    id          INTEGER PRIMARY KEY,
+    oracle_id   TEXT NOT NULL UNIQUE,
+    name        TEXT NOT NULL,
+    target_eur  REAL,
+    note        TEXT,
+    created_at  TEXT NOT NULL,
+    notified_at TEXT
+);
+
+-- Notifications produced by price alerts (shown in the app, pushed to subscribed devices).
+CREATE TABLE IF NOT EXISTS notifications (
+    id          INTEGER PRIMARY KEY,
+    created_at  TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    title       TEXT NOT NULL,
+    body        TEXT NOT NULL,
+    url         TEXT,
+    read        INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+    endpoint    TEXT PRIMARY KEY,
+    keys        TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key    TEXT PRIMARY KEY,
+    value  TEXT NOT NULL
+);
+
 -- Daily value of the whole library.
 CREATE TABLE IF NOT EXISTS value_history (
     day           TEXT PRIMARY KEY,
@@ -273,6 +316,8 @@ MIGRATIONS = [
     ("oracle_cards", "text_fr", "TEXT"),
     ("oracle_cards", "fr_checked_at", "TEXT"),
     ("oracle_cards", "image_fr", "TEXT"),
+    ("decks", "stats", "TEXT"),
+    ("decks", "games", "TEXT"),
 ]
 # SQL run once, right after the column it belongs to has been added.
 MIGRATION_HOOKS = {

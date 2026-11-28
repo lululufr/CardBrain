@@ -6,6 +6,10 @@ from dataclasses import dataclass
 
 import httpx
 
+import asyncio
+
+from . import alerts
+from .alerts import Push
 from .analysis import DeckAnalyzer
 from .config import Settings
 from .db import Database
@@ -32,6 +36,7 @@ class Services:
     decks: DeckServices
     sync: SyncService
     provider: CardBrainOAuthProvider
+    push: Push
 
     async def aclose(self) -> None:
         await self.http.aclose()
@@ -42,9 +47,17 @@ def build_services(settings: Settings, db: Database, fetcher: Fetcher,
     http = HttpClient(db, transport=transport, throttle=throttle)
     scryfall = Scryfall(http)
     spellbook = Spellbook(http)
-    enricher = Enricher(db, scryfall)
+    enricher = Enricher(db, scryfall, data_dir=settings.data_dir)
+    push = Push(db, settings.data_dir, contact=settings.admin_base_url)
     edhrec = Edhrec(http)
     analyzer = DeckAnalyzer(db, scryfall, spellbook)
+    async def on_snapshot() -> None:
+        with db.tx() as conn:
+            created = alerts.evaluate(conn)
+        if created:
+            await asyncio.to_thread(push.send, created)
+
+    enricher.on_snapshot = on_snapshot
     return Services(
         settings=settings,
         db=db,
@@ -57,4 +70,5 @@ def build_services(settings: Settings, db: Database, fetcher: Fetcher,
         decks=DeckServices(db, analyzer, edhrec, scryfall),
         sync=SyncService(db, fetcher, enricher),
         provider=CardBrainOAuthProvider(db, settings),
+        push=push,
     )

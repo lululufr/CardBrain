@@ -409,6 +409,39 @@ function initPractice(root) {
   newGame();
 }
 
+/* ---------------------------------------------------------------- web push */
+
+function initPush(root) {
+  $$("[data-push-enable]", root).forEach((btn) => {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+      btn.disabled = true;
+      btn.textContent = "Notifications non disponibles ici";
+      return;
+    }
+    btn.addEventListener("click", async () => {
+      try {
+        if ((await Notification.requestPermission()) !== "granted") throw new Error("permission refusée");
+        const reg = await navigator.serviceWorker.ready;
+        const { key } = await (await fetch("/api/push/key")).json();
+        const b64 = key.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (key.length % 4)) % 4);
+        const raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+        const sub = (await reg.pushManager.getSubscription())
+          || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: raw }));
+        const resp = await fetch("/api/push/subscribe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": $("meta[name=csrf]").content },
+          body: JSON.stringify(sub),
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        toast("Notifications activées sur cet appareil.");
+        btn.textContent = "Notifications activées";
+      } catch (err) {
+        toast(`Activation impossible : ${err.message}`, "err");
+      }
+    });
+  });
+}
+
 /* ---------------------------------------------------------------- boot */
 
 function init(root) {
@@ -418,6 +451,7 @@ function init(root) {
   initCharts(root);
   initCopy(root);
   initPractice(root);
+  initPush(root);
   initAutoRefresh();
 }
 

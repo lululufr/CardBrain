@@ -14,7 +14,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from . import deckservices, drafts, library, prices
+from . import alerts, collection, deckservices, drafts, library, prices
 from .analysis import ownership, tags_by_oracle
 from .external.http import ExternalError
 from .external.scryfall import TAGS, upsert_oracle_cards
@@ -53,6 +53,12 @@ first turns), compare_with_edhrec, suggest_upgrades (owned swaps first, then pur
 suggest_commanders (which commanders the collection already supports best).
 Always save_draft the decks you build: the user sees them in the CardBrain app, can practice with them in the
 built-in playtester and copy them into Mythic Tools (CardBrain cannot write to Mythic Tools yet).
+
+Collection management: plan_deck_build tells where to take each card (binders, other decks, to buy);
+card_availability shows free vs. committed copies; deck_changes / collection_changes show what changed in
+Mythic Tools between syncs; deck_game_stats gives wins/losses recorded in Mythic.
+Wishlist: wishlist_add the cards you recommend buying (with a target price when relevant): the user is notified
+on their phone when the price is reached; price_alerts lists recent price notifications.
 
 Prices: price_report gives the library value over time, gainers/losers and valuable cards sitting in binders
 (daily Cardmarket snapshots, history starts when tracking began); price_history gives one card's curve.
@@ -481,6 +487,109 @@ def build_public_app(svc: Services) -> Starlette:
                 have += min(c["owned"], c["quantity"])
         data["owned_summary"] = {"owned": have, "total": total, "missing": total - have}
         return data
+
+    # --- collection management ---------------------------------------------------------------------
+
+    @server.tool(annotations=READ_ONLY)
+    async def deck_changes(
+        deck: Annotated[str, Field(description="Synced deck or binder (name or id)")],
+        steps: Annotated[int, Field(ge=1, le=50, description="Compare with N versions ago (1 = previous sync with changes)")] = 1,
+    ) -> dict[str, Any]:
+        """What changed in a deck or binder between two synced versions (cards added / removed per board)."""
+        result = await q(collection.deck_changes, deck, steps)
+        return result or {"found": False, "message": f"Aucun deck ou liste ne correspond à '{deck}'."}
+
+    @server.tool(annotations=READ_ONLY)
+    async def collection_changes(
+        days: Annotated[int, Field(ge=1, le=3650)] = 30,
+    ) -> dict[str, Any]:
+        """Cards added to or removed from each deck and binder over the last N days."""
+        return await q(collection.collection_changes, days)
+
+    @server.tool(annotations=READ_ONLY)
+    async def card_availability(
+        cards: Annotated[list[str], Field(description="Card names (English or French)")],
+    ) -> dict[str, Any]:
+        """For each card: copies owned, copies free in binders, and copies already committed to decks (which)."""
+        return {"cards": await q(collection.availability, cards)}
+
+    @server.tool(annotations=READ_ONLY)
+    async def plan_deck_build(
+        decklist: Annotated[str | None, Field(description="Decklist text")] = None,
+        draft_id: Annotated[int | None, Field(description="Or a saved draft")] = None,
+        commander: Annotated[str | None, Field(description="Commander for a decklist")] = None,
+    ) -> dict[str, Any]:
+        """Where to physically take each card of a deck from: free copies in binders first, then other decks
+        (named, so the user knows what to dismantle), and what is left to buy (with price)."""
+        loaded = await load_deck(None, decklist, commander, "commander", draft_id)
+        if loaded is None:
+            return {"error": "Indique `decklist` ou `draft_id`."}
+        wanted = [(e.name, e.quantity) for e in loaded.playable if e.card and "Basic" not in (e.card.get("type_line") or "")]
+        plan = await q(collection.build_plan, wanted)
+        prices_by_name = {e.name: (e.card or {}).get("price_eur") for e in loaded.playable}
+        for item in plan["to_buy"]:
+            item["price_eur"] = prices_by_name.get(item["name"])
+        plan["to_buy_total_eur"] = round(sum((i.get("price_eur") or 0) * i["quantity"] for i in plan["to_buy"]), 2)
+        plan["note"] = "Terrains de base ignorés."
+        return plan
+
+    @server.tool(annotations=READ_ONLY)
+    async def deck_game_stats() -> dict[str, Any]:
+        """Games, wins, losses and recent games recorded in Mythic Tools for each synced deck (as shared by
+        Mythic). Use it to tune decks from real results."""
+        return {"decks": await q(collection.deck_stats)}
+
+    # --- wishlist & alerts ---------------------------------------------------------------------------
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=True, openWorldHint=True))
+    async def wishlist_add(
+        card: Annotated[str, Field(description="Card name (English or French)")],
+        target_eur: Annotated[float | None, Field(ge=0, description="Notify the user when the price drops to this (EUR)")] = None,
+        note: Annotated[str | None, Field(description="Why (deck it is for…)")] = None,
+    ) -> dict[str, Any]:
+        """Add a card to the user's wishlist, optionally with a target price: the user gets a notification on
+        their phone when Cardmarket price reaches it. Use it for the purchases you recommend."""
+        found = await q(lambda conn: conn.execute(
+            "SELECT * FROM oracle_cards WHERE name = ? COLLATE NOCASE OR name_fr = ? COLLATE NOCASE LIMIT 1",
+            (card, card)).fetchone())
+        data = dict(found) if found else None
+        if not data:
+            try:
+                data = await svc.scryfall.named(card)
+            except ExternalError as exc:
+                return _err(exc)
+            if not data:
+                return {"error": f"Carte introuvable : {card}"}
+            await q(lambda conn: upsert_oracle_cards(conn, [data]))
+        return await q(alerts.wishlist_add, data, target_eur, note)
+
+    @server.tool(annotations=READ_ONLY)
+    async def wishlist() -> dict[str, Any]:
+        """The user's wishlist with current price, target price and whether it is below target."""
+        return {"wishlist": await q(alerts.wishlist)}
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False))
+    async def wishlist_remove(card: Annotated[str, Field(description="Card name or oracle id")]) -> dict[str, Any]:
+        """Remove a card from the wishlist (e.g. once bought)."""
+        return {"removed": await q(alerts.wishlist_remove, card)}
+
+    @server.tool(annotations=READ_ONLY)
+    async def price_alerts(limit: Annotated[int, Field(ge=1, le=100)] = 30) -> dict[str, Any]:
+        """Recent price notifications (owned cards that moved, wishlist targets reached, collection value moves)
+        and the current alert thresholds."""
+        def run(conn):
+            return {"notifications": alerts.notifications(conn, limit=limit), "settings": alerts.get_settings(conn)}
+        return await q(run)
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=True, openWorldHint=False))
+    async def set_alert_thresholds(
+        card_pct: Annotated[float | None, Field(ge=1, le=500, description="Alert when an owned card moves by this % in a day")] = None,
+        card_min_eur: Annotated[float | None, Field(ge=0, le=1000, description="…and is worth at least this (EUR)")] = None,
+        value_pct: Annotated[float | None, Field(ge=0.5, le=100, description="Alert when the whole collection moves by this % in a day")] = None,
+    ) -> dict[str, Any]:
+        """Change the price alert thresholds (only when the user asks)."""
+        return await q(alerts.set_settings, alert_card_pct=card_pct, alert_card_min_eur=card_min_eur,
+                       alert_value_pct=value_pct)
 
     # --- prices -----------------------------------------------------------------------------------
 

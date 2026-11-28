@@ -11,6 +11,7 @@
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/static/icon-192.png">
   <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="csrf" content="{{ csrf }}">
   <script src="/static/app.js" defer></script>
 </head>
 <body data-sync="{{ 1 if sync_running else '' }}">
@@ -32,6 +33,7 @@
     <a href="/prices" class="{{ 'active' if active == 'prices' }}">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg>
       <span>Prix</span>
+      {% if unread_alerts %}<i class="dot" title="{{ unread_alerts }} alerte(s) non lue(s)"></i>{% endif %}
     </a>
     <a href="/access" class="{{ 'active' if active == 'access' }}">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/></svg>

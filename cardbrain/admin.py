@@ -17,13 +17,13 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
-from . import drafts, library, prices, store, updates
+from . import alerts, collection, drafts, library, prices, store, updates
 from .config import Settings
 from .db import Database, utcnow
 from .mythic.links import InvalidLinkError, parse_link
 from .oauth import CardBrainOAuthProvider
 from .security import ALL_SCOPES, SCOPE_READ, SCOPE_WRITE, STATIC_TOKEN_PREFIX, constant_time_equals, hash_token, new_token
-from .external.scryfall import TAG_LABELS
+from .external.scryfall import TAG_LABELS, upsert_oracle_cards
 from .query import QueryError
 from .services import Services
 
@@ -163,6 +163,7 @@ def build_admin_app(svc: Services) -> FastAPI:
     app = FastAPI(title="CardBrain admin", docs_url=None, redoc_url=None, openapi_url=None)
     running_version = updates.version()
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+    background: set[asyncio.Task] = set()
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.globals["scope_labels"] = SCOPE_LABELS
     templates.env.globals["tag_labels"] = TAG_LABELS
@@ -218,10 +219,12 @@ def build_admin_app(svc: Services) -> FastAPI:
         ctx.setdefault("ok", request.query_params.get("ok"))
         ctx.setdefault("err", request.query_params.get("err"))
         update_state = (updates.status(settings, log_lines=0)["status"] or {}).get("state")
+        with db.tx() as conn:
+            unread = conn.execute("SELECT COUNT(*) FROM notifications WHERE read = 0").fetchone()[0]
         return templates.TemplateResponse(
             request, name, {"csrf": csrf_token(request), "settings": settings, "sync_running": sync.running,
                             "app_version": running_version, "update_state": update_state,
-                            "active": _section(request.url.path), **ctx}
+                            "active": _section(request.url.path), "unread_alerts": unread, **ctx}
         )
 
     def back(path: str = "/", **params: str) -> RedirectResponse:
@@ -272,7 +275,12 @@ def build_admin_app(svc: Services) -> FastAPI:
             if cards and cards[0].get("image_url"):
                 commander_img = cards[0]["image_url"]
                 break
-        return render(request, "source.html", src=contents, analysis=analysis, commander_img=commander_img)
+        with db.tx() as conn:
+            changes = collection.deck_changes(conn, source_id)
+            stats_row = conn.execute("SELECT stats FROM decks WHERE source_id = ?", (source_id,)).fetchone()
+        game_stats = json.loads(stats_row["stats"]) if stats_row and stats_row["stats"] else None
+        return render(request, "source.html", src=contents, analysis=analysis, commander_img=commander_img,
+                      changes=changes, game_stats=game_stats)
 
     @app.get("/library", response_class=HTMLResponse)
     def library_page(request: Request, q: str = "", page: int = 0):
@@ -391,7 +399,13 @@ def build_admin_app(svc: Services) -> FastAPI:
             report["most_valuable"] = prices.most_valuable(conn, limit=12, images=True)
             report["valuable_in_binders"] = prices.most_valuable(conn, limit=12, binder_only=True, images=True)
             series = [{"day": s["day"], "value": s["value_eur"]} for s in prices.value_series(conn, days=3650)]
-        return render(request, "prices.html", report=report, days=days, value_series_json=_json_script(series))
+            wish = alerts.wishlist(conn)
+            notes = alerts.notifications(conn, limit=20)
+            alert_cfg = alerts.get_settings(conn)
+            backfilled = conn.execute("SELECT value FROM app_settings WHERE key = 'mtgjson_backfill'").fetchone()
+        return render(request, "prices.html", report=report, days=days, value_series_json=_json_script(series),
+                      wishlist=wish, notes=notes, alert_cfg=alert_cfg, devices=svc.push.count(),
+                      backfilled=backfilled[0] if backfilled else None, backfilling=svc.enricher.running_backfill)
 
     @app.get("/access", response_class=HTMLResponse)
     def access_page(request: Request, new_token_value: str | None = None):
@@ -465,8 +479,6 @@ def build_admin_app(svc: Services) -> FastAPI:
         return render(request, "system.html", info=info, busy=busy, running=running_version,
                       enrich=svc.enricher.status())
 
-    background: set[asyncio.Task] = set()
-
     @app.post("/system/enrich", dependencies=[Depends(check_csrf)])
     async def system_enrich():
         async def run():
@@ -488,6 +500,76 @@ def build_admin_app(svc: Services) -> FastAPI:
         msg = ("Recherche de mises à jour lancée." if action == "check"
                else "Mise à jour lancée : le service va redémarrer, recharge la page dans une minute.")
         return back("/system", ok=msg)
+
+    # --- wishlist, alerts, push -------------------------------------------------------------------
+
+    @app.post("/wishlist", dependencies=[Depends(check_csrf)])
+    async def wishlist_add(card: str = Form(...), target: str = Form("")):
+        target_eur = float(target.replace(",", ".")) if target.strip() else None
+        with db.tx() as conn:
+            row = conn.execute("SELECT * FROM oracle_cards WHERE name = ? COLLATE NOCASE OR name_fr = ? COLLATE NOCASE "
+                               "LIMIT 1", (card.strip(), card.strip())).fetchone()
+        data = dict(row) if row else None
+        if not data:
+            try:
+                data = await svc.scryfall.named(card.strip())
+            except Exception:
+                data = None
+            if not data:
+                return back("/prices", err=f"Carte introuvable : {card}")
+            with db.tx() as conn:
+                upsert_oracle_cards(conn, [data])
+        with db.tx() as conn:
+            alerts.wishlist_add(conn, data, target_eur, None)
+        return back("/prices", ok=f"{data.get('name_fr') or data['name']} ajoutée à la liste de souhaits.")
+
+    @app.post("/wishlist/{wish_id}/delete", dependencies=[Depends(check_csrf)])
+    def wishlist_delete(wish_id: int):
+        with db.tx() as conn:
+            alerts.wishlist_remove(conn, str(wish_id))
+        return back("/prices", ok="Retirée de la liste de souhaits.")
+
+    @app.post("/alerts/settings", dependencies=[Depends(check_csrf)])
+    def alert_settings(card_pct: float = Form(...), card_min_eur: float = Form(...), value_pct: float = Form(...)):
+        with db.tx() as conn:
+            alerts.set_settings(conn, alert_card_pct=card_pct, alert_card_min_eur=card_min_eur, alert_value_pct=value_pct)
+        return back("/prices", ok="Seuils d'alerte enregistrés.")
+
+    @app.post("/alerts/read", dependencies=[Depends(check_csrf)])
+    def alerts_read():
+        with db.tx() as conn:
+            alerts.mark_read(conn)
+        return back("/prices")
+
+    @app.post("/alerts/test", dependencies=[Depends(check_csrf)])
+    async def alerts_test():
+        note = {"title": "CardBrain", "body": "Les notifications fonctionnent sur cet appareil.", "url": "/prices"}
+        sent = await asyncio.to_thread(svc.push.send, [note])
+        return back("/prices", ok=f"Notification de test envoyée à {sent} appareil(s).") if sent else \
+            back("/prices", err="Aucun appareil abonné : active d'abord les notifications.")
+
+    @app.post("/prices/backfill", dependencies=[Depends(check_csrf)])
+    async def prices_backfill():
+        task = asyncio.create_task(svc.enricher.backfill_history(settings.data_dir))
+        background.add(task)
+        task.add_done_callback(background.discard)
+        return back("/prices", ok="Import de l'historique lancé (quelques minutes).")
+
+    @app.get("/api/push/key")
+    def push_key() -> JSONResponse:
+        return JSONResponse({"key": svc.push.public_key()})
+
+    @app.post("/api/push/subscribe")
+    async def push_subscribe(request: Request) -> JSONResponse:
+        cookie = request.cookies.get(CSRF_COOKIE)
+        header = request.headers.get("x-csrf-token", "")
+        if not cookie or not constant_time_equals(cookie, header):
+            raise HTTPException(status_code=403, detail="Jeton CSRF invalide")
+        try:
+            svc.push.subscribe(await request.json())
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return JSONResponse({"ok": True, "devices": svc.push.count()})
 
     # --- OAuth consent ------------------------------------------------------------------------------
 

@@ -42,3 +42,25 @@ self.addEventListener("fetch", (event) => {
     );
   }
 });
+
+// Price alerts pushed by the server.
+self.addEventListener("push", (event) => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch { data = { title: "CardBrain", body: event.data?.text() }; }
+  event.waitUntil(self.registration.showNotification(data.title || "CardBrain", {
+    body: data.body || "",
+    icon: "/static/icon-192.png",
+    badge: "/static/icon-192.png",
+    data: { url: data.url || "/prices" },
+    tag: data.title,
+  }));
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const url = event.notification.data?.url || "/";
+  event.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((wins) => {
+    const win = wins.find((w) => new URL(w.url).origin === self.location.origin);
+    return win ? win.focus().then((w) => w.navigate(url)) : self.clients.openWindow(url);
+  }));
+});
