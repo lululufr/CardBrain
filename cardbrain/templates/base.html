@@ -13,6 +13,7 @@
       <a href="/">Sources</a>
       <a href="/library">Bibliothèque</a>
       <a href="/access">Accès Claude</a>
+      <a href="/system">Système{% if update_state == "available" %} <span class="pill pill-info small">mise à jour</span>{% elif update_state in ("failed", "rolled_back") %} <span class="pill pill-err small">!</span>{% endif %}</a>
     </nav>
     {% if sync_running %}<span class="pill pill-info">Synchro en cours…</span>{% endif %}
   </header>
@@ -21,5 +22,6 @@
     {% if err %}<div class="flash flash-err">{{ err }}</div>{% endif %}
     {% block content %}{% endblock %}
   </main>
+  <footer class="footer muted small">CardBrain <code>{{ app_version.commit }}</code></footer>
 </body>
 </html>

@@ -50,16 +50,41 @@ Le script :
 - crée `/etc/cardbrain/cardbrain.env` avec les URLs `cardbrain.lululu.fr` / `adm-cardbrain.lululu.fr`
   et un **mot de passe admin aléatoire** (affiché à la fin) ;
 - installe et démarre le service systemd `cardbrain`, avec sandboxing (désactivé automatiquement si le
-  conteneur LXC ne le permet pas).
+  conteneur LXC ne le permet pas) ;
+- active les **mises à jour automatiques** (voir ci-dessous).
 
 | Action | Commande |
 |---|---|
-| Mettre à jour | `/opt/cardbrain/scripts/install.sh` (la config et les données sont conservées) |
+| Mettre à jour tout de suite | bouton *Système → Mettre à jour maintenant* de l'admin, ou `/opt/cardbrain/scripts/update.sh` |
+| Réinstaller / réparer | relancer la commande `curl … \| bash` (config et données conservées) |
 | Modifier la config | éditer `/etc/cardbrain/cardbrain.env` puis `systemctl restart cardbrain` |
 | Logs | `journalctl -u cardbrain -f` |
 | Sauvegarder | copier `/var/lib/cardbrain` (base SQLite + clé secrète) |
 
 Le code dans `/opt/cardbrain` appartient à root : le service n'a le droit d'écrire que dans `/var/lib/cardbrain`.
+
+### Mises à jour automatiques
+
+`cardbrain-update.timer` vérifie la branche `main` de GitHub **toutes les 10 minutes**. S'il y a un
+nouveau commit, `scripts/update.sh` :
+
+1. récupère le code (`git merge --ff-only`) ;
+2. met à jour les dépendances Python, et Chromium + ses bibliothèques si la version de Playwright a changé ;
+3. réinstalle les unités systemd et redémarre `cardbrain` ;
+4. vérifie que **la nouvelle version** répond sur `/healthz` ;
+5. sinon **revient automatiquement à la version précédente** et ne retente plus ce commit tout seul
+   (le bouton de l'admin permet de réessayer).
+
+La page **Système** de l'admin affiche la version en cours, l'état (à jour, mise à jour disponible,
+échec / retour arrière), les commits en attente et le journal des mises à jour, avec les boutons
+*Vérifier* et *Mettre à jour maintenant*. L'admin tourne sans privilèges : ces boutons déposent
+seulement un fichier de demande que `cardbrain-update.path` (root) surveille.
+
+Pour désactiver l'automatisme et garder seulement la notification : `CARDBRAIN_AUTO_UPDATE=false`
+dans `/etc/cardbrain/cardbrain.env`. Pour changer la fréquence : `systemctl edit cardbrain-update.timer`.
+
+> Tout commit poussé sur `main` est déployé sur le serveur en quelques minutes : protège l'accès en
+> écriture au dépôt GitHub (2FA).
 
 ## Installation avec Docker
 

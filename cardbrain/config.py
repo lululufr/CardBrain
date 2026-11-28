@@ -51,6 +51,9 @@ class Settings(BaseSettings):
     refresh_token_ttl_seconds: int = 60 * 60 * 24 * 30
     max_oauth_clients: int = 50
 
+    # Set to "systemd" by deploy/cardbrain.service: enables the update page actions.
+    updater: str | None = None
+
     # Basic per-IP rate limit on the public side (requests per minute).
     public_rate_limit_per_minute: int = 240
     # Trust X-Forwarded-For (only when running behind your own reverse proxy).

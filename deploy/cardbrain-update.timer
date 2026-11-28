@@ -1,0 +1,10 @@
+[Unit]
+Description=CardBrain - recherche de mises à jour toutes les 10 minutes
+
+[Timer]
+OnBootSec=2min
+OnCalendar=*:0/10
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

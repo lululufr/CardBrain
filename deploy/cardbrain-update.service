@@ -1,0 +1,10 @@
+[Unit]
+Description=CardBrain - mise à jour depuis git
+Documentation=https://github.com/lululufr/CardBrain
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/cardbrain/scripts/update.sh --service
+TimeoutStartSec=30min

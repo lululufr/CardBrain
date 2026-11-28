@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import library, store
+from . import library, store, updates
 from .config import Settings
 from .db import Database, utcnow
 from .mythic.links import InvalidLinkError, parse_link
@@ -30,6 +30,7 @@ def build_admin_app(
     settings: Settings, db: Database, provider: CardBrainOAuthProvider, sync: SyncService
 ) -> FastAPI:
     app = FastAPI(title="CardBrain admin", docs_url=None, redoc_url=None, openapi_url=None)
+    running_version = updates.version()
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.globals["scope_labels"] = SCOPE_LABELS
@@ -79,8 +80,10 @@ def build_admin_app(
     def render(request: Request, name: str, **ctx: Any) -> HTMLResponse:
         ctx.setdefault("ok", request.query_params.get("ok"))
         ctx.setdefault("err", request.query_params.get("err"))
+        update_state = (updates.status(settings, log_lines=0)["status"] or {}).get("state")
         return templates.TemplateResponse(
-            request, name, {"csrf": csrf_token(request), "settings": settings, "sync_running": sync.running, **ctx}
+            request, name, {"csrf": csrf_token(request), "settings": settings, "sync_running": sync.running,
+                            "app_version": running_version, "update_state": update_state, **ctx}
         )
 
     def back(path: str = "/", **params: str) -> RedirectResponse:
@@ -92,7 +95,8 @@ def build_admin_app(
 
     @app.get("/healthz")
     async def healthz() -> JSONResponse:
-        return JSONResponse({"status": "ok"})
+        # update.sh waits for this exact version string after a restart.
+        return JSONResponse({"status": "ok", "version": running_version.get("commit")})
 
     @app.get("/", response_class=HTMLResponse)
     def index(request: Request):
@@ -185,6 +189,22 @@ def build_admin_app(
             conn.execute("UPDATE oauth_clients SET revoked = 1 WHERE client_id = ?", (client_id,))
             conn.execute("UPDATE oauth_tokens SET revoked = 1 WHERE client_id = ?", (client_id,))
         return back("/access", ok="Client OAuth révoqué : il devra se reconnecter.")
+
+    @app.get("/system", response_class=HTMLResponse)
+    def system_page(request: Request):
+        info = updates.status(settings)
+        busy = info["pending_request"] or (info["status"] or {}).get("state") in updates.BUSY_STATES
+        return render(request, "system.html", info=info, busy=busy, running=running_version)
+
+    @app.post("/system/update", dependencies=[Depends(check_csrf)])
+    def system_update(action: str = Form("update")):
+        try:
+            updates.request(settings, "check" if action == "check" else "update")
+        except RuntimeError as exc:
+            return back("/system", err=str(exc))
+        msg = ("Recherche de mises à jour lancée." if action == "check"
+               else "Mise à jour lancée : le service va redémarrer, recharge la page dans une minute.")
+        return back("/system", ok=msg)
 
     # --- OAuth consent ------------------------------------------------------------------------------
 

@@ -1,0 +1,11 @@
+[Unit]
+Description=CardBrain - demande de mise à jour depuis l'interface d'admin
+
+[Path]
+# The admin UI (running as the unprivileged "cardbrain" user) drops this file; the root update
+# service reads "update" or "check" from it, deletes it, and does nothing else with its content.
+PathExists=/var/lib/cardbrain/update-request
+Unit=cardbrain-update.service
+
+[Install]
+WantedBy=multi-user.target

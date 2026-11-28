@@ -3,12 +3,12 @@
 #
 #   Première installation :
 #     curl -fsSL https://raw.githubusercontent.com/lululufr/CardBrain/main/scripts/install.sh | sudo bash
-#   Mise à jour (même commande, ou) :
-#     sudo /opt/cardbrain/scripts/install.sh
+#   Les mises à jour se font ensuite toutes seules (cardbrain-update.timer), voir scripts/update.sh.
+#   Relancer ce script est sans risque (config et données conservées).
 #
 # Variables optionnelles (utilisées seulement à la création de /etc/cardbrain/cardbrain.env) :
 #   CARDBRAIN_PUBLIC_BASE_URL  CARDBRAIN_ADMIN_BASE_URL
-# Autres : CARDBRAIN_REPO (URL git), CARDBRAIN_BRANCH (défaut main), CARDBRAIN_NO_HARDENING=1
+# Autres : CARDBRAIN_REPO (URL git), CARDBRAIN_BRANCH (défaut main), CARDBRAIN_NO_HARDENING=1 (exporté)
 set -euo pipefail
 
 REPO_URL="${CARDBRAIN_REPO:-https://github.com/lululufr/CardBrain.git}"
@@ -20,9 +20,7 @@ ENV_FILE="$CONF_DIR/cardbrain.env"
 CACHE_DIR=/var/cache/cardbrain
 SERVICE_USER=cardbrain
 SERVICE=cardbrain
-UNIT_DIR=/etc/systemd/system
 UV_VERSION=0.13.7
-PYTHON_VERSION=3.12
 DEFAULT_PUBLIC_URL="${CARDBRAIN_PUBLIC_BASE_URL:-https://cardbrain.lululu.fr}"
 DEFAULT_ADMIN_URL="${CARDBRAIN_ADMIN_BASE_URL:-https://adm-cardbrain.lululu.fr}"
 
@@ -41,11 +39,10 @@ main() {
     install_uv
     create_user_and_dirs
     fetch_source
-    install_python_deps
-    install_browser
     write_env_file
-    install_service
-    start_and_check
+    log "Déploiement (dépendances, Chromium, services systemd)"
+    chmod 0755 "$APP_DIR/scripts/update.sh"
+    "$APP_DIR/scripts/update.sh" --force || die "Le déploiement a échoué. Logs : journalctl -u $SERVICE -n 50"
     summary
 }
 
@@ -90,23 +87,6 @@ fetch_source() {
     fi
 }
 
-install_python_deps() {
-    log "Python $PYTHON_VERSION et dépendances"
-    # Python and the venv live under /opt/cardbrain (owned by root, readable by the service user).
-    (
-        cd "$APP_DIR"
-        UV_PYTHON_INSTALL_DIR="$APP_DIR/.python" UV_CACHE_DIR="$CACHE_DIR/uv" UV_PYTHON_PREFERENCE=only-managed \
-            uv sync --frozen --no-dev --python "$PYTHON_VERSION" --quiet
-    )
-}
-
-install_browser() {
-    log "Chromium headless (Playwright) et bibliothèques système"
-    PLAYWRIGHT_BROWSERS_PATH="$APP_DIR/.playwright" \
-        "$APP_DIR/.venv/bin/playwright" install --with-deps --only-shell chromium >/dev/null
-    chmod -R a+rX "$APP_DIR"
-}
-
 write_env_file() {
     if [[ -f "$ENV_FILE" ]]; then
         log "Configuration existante conservée ($ENV_FILE)"
@@ -131,58 +111,16 @@ CARDBRAIN_ADMIN_PORT=8080
 # Mot de passe de l'admin (HTTP Basic, utilisateur "admin"). Commente la ligne pour le désactiver.
 CARDBRAIN_ADMIN_PASSWORD=$ADMIN_PASSWORD_GENERATED
 
+# Mise à jour automatique depuis GitHub (vérification toutes les 10 min, retour arrière si échec).
+# false = seulement signaler les mises à jour dans l'admin.
+CARDBRAIN_AUTO_UPDATE=true
+
 # Synchronisation quotidienne (cron) et fuseau horaire.
 CARDBRAIN_SYNC_CRON="0 4 * * *"
 CARDBRAIN_TIMEZONE=Europe/Paris
 EOF
     chown root:"$SERVICE_USER" "$ENV_FILE"
     chmod 0640 "$ENV_FILE"
-}
-
-install_service() {
-    log "Service systemd"
-    install -m 0644 "$APP_DIR/deploy/cardbrain.service" "$UNIT_DIR/$SERVICE.service"
-    install -d -m 0755 "$UNIT_DIR/$SERVICE.service.d"
-    if [[ "${CARDBRAIN_NO_HARDENING:-0}" == "1" || -f "$UNIT_DIR/$SERVICE.service.d/.no-hardening" ]]; then
-        rm -f "$UNIT_DIR/$SERVICE.service.d/hardening.conf"
-    else
-        install -m 0644 "$APP_DIR/deploy/hardening.conf" "$UNIT_DIR/$SERVICE.service.d/hardening.conf"
-    fi
-    systemctl daemon-reload
-    systemctl enable --quiet "$SERVICE"
-}
-
-wait_healthy() {
-    local port
-    port="$(sed -n 's/^CARDBRAIN_ADMIN_PORT=//p' "$ENV_FILE" | tail -n1)"
-    for _ in $(seq 1 30); do
-        if curl -fsS "http://127.0.0.1:${port:-8080}/healthz" >/dev/null 2>&1; then
-            return 0
-        fi
-        if [[ "$(systemctl show -p ActiveState --value "$SERVICE")" == "failed" ]]; then
-            return 1
-        fi
-        sleep 1
-    done
-    return 1
-}
-
-start_and_check() {
-    log "Démarrage de $SERVICE"
-    systemctl restart "$SERVICE"
-    if wait_healthy; then
-        return
-    fi
-    if [[ "$(systemctl show -p ExecMainStatus --value "$SERVICE")" == "226" ]]; then
-        warn "Ce conteneur ne permet pas le sandboxing systemd (status=226/NAMESPACE) : il est désactivé."
-        rm -f "$UNIT_DIR/$SERVICE.service.d/hardening.conf"
-        touch "$UNIT_DIR/$SERVICE.service.d/.no-hardening"
-        systemctl daemon-reload
-        systemctl restart "$SERVICE"
-        wait_healthy && return
-    fi
-    journalctl -u "$SERVICE" -n 40 --no-pager >&2 || true
-    die "Le service ne répond pas. Logs : journalctl -u $SERVICE -f"
 }
 
 summary() {
@@ -200,7 +138,8 @@ summary() {
     echo "    Config        : $ENV_FILE"
     echo "    Données       : $DATA_DIR"
     echo "    Logs          : journalctl -u $SERVICE -f"
-    echo "    Mise à jour   : sudo $APP_DIR/scripts/install.sh"
+    echo "    Mises à jour  : automatiques (toutes les 10 min) ; à la main : $APP_DIR/scripts/update.sh"
+    echo "                    état : systemctl list-timers cardbrain-update.timer"
 }
 
 main "$@"

@@ -13,6 +13,7 @@ EnvironmentFile=/etc/cardbrain/cardbrain.env
 Environment=CARDBRAIN_DATA_DIR=/var/lib/cardbrain
 Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/cardbrain/.playwright
 Environment=PYTHONUNBUFFERED=1
+Environment=CARDBRAIN_UPDATER=systemd
 ExecStart=/opt/cardbrain/.venv/bin/cardbrain
 Restart=on-failure
 RestartSec=5

@@ -57,3 +57,38 @@ def test_admin_password(settings, db, provider, sync):
     assert client.get("/", headers={"Authorization": f"Basic {good}"}).status_code == 200
     bad = base64.b64encode(b"admin:nope").decode()
     assert client.get("/", headers={"Authorization": f"Basic {bad}"}).status_code == 401
+
+
+def test_healthz_reports_version(admin):
+    body = admin.get("/healthz").json()
+    assert body["status"] == "ok" and body["version"]
+
+
+def test_system_page_without_systemd_updater(admin, settings):
+    resp = admin.get("/system")
+    assert resp.status_code == 200 and "Docker" in resp.text
+    resp = admin.post("/system/update", data={"csrf": admin.cookies["cb_csrf"], "action": "update"})
+    assert not (settings.data_dir / "update-request").exists()
+
+
+def test_system_update_request_and_status(settings, db, provider, sync):
+    import json
+
+    settings.updater = "systemd"
+    (settings.data_dir / "update-status.json").write_text(json.dumps({
+        "state": "available", "message": "Mise à jour disponible.", "branch": "main", "current": "39cc47c",
+        "remote": "abc1234", "remote_subject": "Nouvelle fonctionnalité", "pending_commits": 2,
+        "auto_update": True, "updated_at": "2026-11-28T17:00:00+00:00",
+    }), encoding="utf-8")
+    (settings.data_dir / "update.log").write_text("2026-11-28 17:00:00  Mise à jour 39cc47c -> abc1234\n", encoding="utf-8")
+    app = build_admin_app(settings, db, provider, sync)
+    with TestClient(app, base_url="https://admin.example.internal") as client:
+        page = client.get("/system")
+        assert "Nouvelle fonctionnalité" in page.text and "2 commit(s) en attente" in page.text
+        assert "mise à jour</span>" in client.get("/").text  # badge in the nav
+        client.post("/system/update", data={"csrf": client.cookies["cb_csrf"], "action": "check"})
+        assert (settings.data_dir / "update-request").read_text() == "check"
+        page = client.get("/system")
+        assert "Opération en cours" in page.text and "disabled" in page.text
+        client.post("/system/update", data={"csrf": client.cookies["cb_csrf"], "action": "anything"})
+        assert (settings.data_dir / "update-request").read_text() == "update"
