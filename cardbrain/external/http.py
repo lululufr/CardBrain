@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import time
 from typing import Any
 from urllib.parse import urlsplit
@@ -13,11 +14,15 @@ import httpx
 
 from ..db import Database
 
+log = logging.getLogger(__name__)
+MAX_ATTEMPTS = 5
+
 USER_AGENT = "CardBrain/0.2 (+https://github.com/lululufr/CardBrain; self-hosted MTG deckbuilding helper)"
 
 # Minimum delay between two requests to the same host (Scryfall asks for 50-100 ms).
 MIN_INTERVAL = {
-    "api.scryfall.com": 0.12,
+    # Scryfall rate-limits its search endpoints well below its general 10 req/s guideline.
+    "api.scryfall.com": 0.55,
     "json.edhrec.com": 0.5,
     "backend.commanderspellbook.com": 0.3,
 }
@@ -74,15 +79,33 @@ class HttpClient:
             if secrets_roll() == 0:
                 conn.execute("DELETE FROM http_cache WHERE expires_at < ?", (time.time(),))
 
-    async def _throttle(self, host: str) -> None:
-        if not self.throttle:
-            return
+    async def _send(self, host: str, method: str, url: str, params: Any, body: Any) -> httpx.Response:
+        """One request at a time per host, spaced by MIN_INTERVAL; 429 backs everyone off together."""
         lock = self._locks.setdefault(host, asyncio.Lock())
         async with lock:
-            wait = self._last.get(host, 0) + MIN_INTERVAL.get(host, 0.2) - time.monotonic()
-            if wait > 0:
-                await asyncio.sleep(wait)
-            self._last[host] = time.monotonic()
+            for attempt in range(MAX_ATTEMPTS):
+                if self.throttle:
+                    wait = self._last.get(host, 0) + MIN_INTERVAL.get(host, 0.3) - time.monotonic()
+                    if wait > 0:
+                        await asyncio.sleep(wait)
+                try:
+                    resp = await self._client.request(method, url, params=params, json=body)
+                except httpx.HTTPError as exc:
+                    self._last[host] = time.monotonic()
+                    if attempt == MAX_ATTEMPTS - 1:
+                        raise ExternalError(f"{host} injoignable ({exc.__class__.__name__})") from exc
+                    await asyncio.sleep(2 * (attempt + 1) if self.throttle else 0)
+                    continue
+                self._last[host] = time.monotonic()
+                if resp.status_code == 429 or resp.status_code >= 500:
+                    if attempt == MAX_ATTEMPTS - 1:
+                        raise ExternalError(f"{host} a répondu HTTP {resp.status_code} (trop de requêtes ou panne)")
+                    delay = _retry_after(resp, default=5.0 * (attempt + 1))
+                    log.warning("%s HTTP %s, nouvel essai dans %.0f s", host, resp.status_code, delay)
+                    await asyncio.sleep(delay if self.throttle else 0)
+                    continue
+                return resp
+        raise ExternalError(f"{host} indisponible")
 
     async def _request(self, method: str, url: str, *, params: Any = None, body: Any = None, ttl: int | None) -> Any:
         key = self._cache_key(method, url, params, body)
@@ -91,32 +114,25 @@ class HttpClient:
             if cached is not None:
                 return cached
         host = urlsplit(url).hostname or ""
-        for attempt in range(3):
-            await self._throttle(host)
-            try:
-                resp = await self._client.request(method, url, params=params, json=body)
-            except httpx.HTTPError as exc:
-                if attempt == 2:
-                    raise ExternalError(f"{host} injoignable ({exc.__class__.__name__})") from exc
-                await asyncio.sleep(1 + attempt)
-                continue
-            if resp.status_code == 429 or resp.status_code >= 500:
-                if attempt == 2:
-                    raise ExternalError(f"{host} a répondu HTTP {resp.status_code}")
-                await asyncio.sleep(float(resp.headers.get("Retry-After", 1 + attempt)))
-                continue
-            if resp.status_code == 404:
-                raise NotFoundError(_error_detail(resp) or f"introuvable sur {host}")
-            if resp.status_code >= 400:
-                raise ExternalError(f"{host} a refusé la requête (HTTP {resp.status_code}) : {_error_detail(resp)}")
-            try:
-                data = resp.json()
-            except ValueError as exc:
-                raise ExternalError(f"{host} a renvoyé une réponse illisible") from exc
-            if ttl:
-                self._cache_put(key, url, data, ttl)
-            return data
-        raise ExternalError(f"{host} indisponible")
+        resp = await self._send(host, method, url, params, body)
+        if resp.status_code == 404:
+            raise NotFoundError(_error_detail(resp) or f"introuvable sur {host}")
+        if resp.status_code >= 400:
+            raise ExternalError(f"{host} a refusé la requête (HTTP {resp.status_code}) : {_error_detail(resp)}")
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise ExternalError(f"{host} a renvoyé une réponse illisible") from exc
+        if ttl:
+            self._cache_put(key, url, data, ttl)
+        return data
+
+
+def _retry_after(resp: httpx.Response, default: float) -> float:
+    try:
+        return min(max(float(resp.headers.get("Retry-After", default)), 1.0), 120.0)
+    except ValueError:
+        return default
 
 
 def _error_detail(resp: httpx.Response) -> str:

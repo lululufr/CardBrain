@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Prix · CardBrain{% endblock %}
+{% macro price_row(c, value, extra="") %}
+<a class="row" {% if c.image_url %}href="{{ c.image_url }}" target="_blank" rel="noreferrer noopener"{% endif %}>
+  {% if c.image_url %}<img class="thumb" src="{{ c.image_url|thumb }}" alt="" loading="lazy">{% else %}<span class="thumb"></span>{% endif %}
+  <span class="minw0">
+    <span class="name">{{ c.name_fr or c.name }}{% if c.foil %} <span class="pill">foil</span>{% endif %}</span>
+    <span class="sub">{% if c.quantity > 1 %}×{{ c.quantity }} · {% endif %}{{ c.where }}</span>
+  </span>
+  <span class="right">{{ value }}{% if extra %}<span class="sub">{{ extra }}</span>{% endif %}</span>
+</a>
+{% endmacro %}
+{% block content %}
+{% set m = report.movers %}
+<section class="stats">
+  <div class="stat"><b>{{ report.value_eur|eur }}</b><span>valeur de la collection</span></div>
+  <div class="stat">
+    {% if report.change_7d %}<b class="{{ 'up' if report.change_7d.change_eur > 0 else 'down' if report.change_7d.change_eur < 0 }}">{{ report.change_7d.change_eur|eur(true) }}</b>{% else %}<b>—</b>{% endif %}
+    <span>sur 7 jours{% if report.change_7d and report.change_7d.change_pct is not none %} ({{ report.change_7d.change_pct }} %){% endif %}</span>
+  </div>
+  <div class="stat">
+    {% if report.change_30d %}<b class="{{ 'up' if report.change_30d.change_eur > 0 else 'down' if report.change_30d.change_eur < 0 }}">{{ report.change_30d.change_eur|eur(true) }}</b>{% else %}<b>—</b>{% endif %}
+    <span>sur 30 jours</span>
+  </div>
+  <div class="stat"><b>{{ report.tracking_since|day }}</b><span>suivi depuis</span></div>
+</section>
+
+<section class="block">
+  <h2>Évolution de la valeur</h2>
+  {% if spark %}
+  <svg class="spark" viewBox="{{ spark.viewbox }}" preserveAspectRatio="none" role="img" aria-label="Évolution de la valeur de la collection">
+    <polygon points="{{ spark.area }}"></polygon>
+    <polyline points="{{ spark.line }}"></polyline>
+  </svg>
+  <p class="hint">{{ report.value_series[0].day|day }} → {{ report.value_series[-1].day|day }}</p>
+  {% else %}
+  <p class="muted small mt0">La courbe apparaîtra après deux jours de relevés. Un relevé est fait chaque jour à la synchronisation.</p>
+  {% endif %}
+</section>
+
+<div class="block-head section-title">
+  <h2>Variations</h2>
+  <div class="tabs">
+    {% for d, label in [(1, "1 j"), (7, "7 j"), (30, "30 j"), (90, "90 j")] %}
+    <a class="chip {{ 'on' if days == d }}" href="/prices?days={{ d }}">{{ label }}</a>
+    {% endfor %}
+  </div>
+</div>
+{% if m.available %}
+<p class="hint mt0">Du {{ m["from"]|day }} au {{ m.to|day }} · effet net {{ m.net_change_eur|eur(true) }}</p>
+<h2 class="section-title up">En hausse</h2>
+{% if m.gainers %}<div class="rows">{% for c in m.gainers %}{{ price_row(c, c.new_eur|eur, "+" ~ c.change_pct ~ " %") }}{% endfor %}</div>
+{% else %}<p class="muted small">Aucune hausse notable.</p>{% endif %}
+<h2 class="section-title down">En baisse</h2>
+{% if m.losers %}<div class="rows">{% for c in m.losers %}{{ price_row(c, c.new_eur|eur, c.change_pct ~ " %") }}{% endfor %}</div>
+{% else %}<p class="muted small">Aucune baisse notable.</p>{% endif %}
+{% else %}
+<p class="muted small">{{ m.message }}</p>
+{% endif %}
+
+<h2 class="section-title">Cartes les plus chères</h2>
+<div class="rows">{% for c in report.most_valuable %}{{ price_row(c, c.total_eur|eur, (c.unit_eur|eur ~ " l'unité") if c.quantity > 1 else "") }}{% endfor %}</div>
+
+<h2 class="section-title">Valeur dans les classeurs</h2>
+<p class="hint mt0">Cartes de valeur qui ne sont dans aucun deck : candidates à l'échange ou à la revente.</p>
+<div class="rows mt10">{% for c in report.valuable_in_binders %}{{ price_row(c, c.total_eur|eur) }}{% endfor %}</div>
+
+<p class="hint">Prix Cardmarket (tendance, en euros) relevés chaque jour via Scryfall. Demande à Claude « comment évoluent mes prix ? » pour une analyse.</p>
+{% endblock %}

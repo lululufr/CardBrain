@@ -31,6 +31,8 @@ Pont auto-hébergé entre **Mythic Tools** (tes decks et classeurs Magic) et **C
 | `scryfall_search` | Recherche dans **toutes** les cartes Magic (syntaxe Scryfall complète), avec ce que tu possèdes déjà |
 | `edhrec_commander` | Thèmes, commandants similaires et cartes recommandées (synergie, taux d'inclusion) pour un commandant, marquées possédées ou non |
 | `edhrec_average_deck` | Deck moyen EDHREC d'un commandant et la part que tu possèdes déjà |
+| `price_report` | Valeur de la collection dans le temps, plus fortes hausses / baisses (pondérées par tes quantités, foil compris), cartes les plus chères, valeur qui dort dans les classeurs |
+| `price_history` | Historique quotidien du prix de chaque impression possédée d'une carte |
 | `trigger_sync` | Relance une synchronisation |
 
 Exemple : *« Construis-moi un deck Commander autour de Niv-Mizzet avec mes cartes, vise le bracket 3, et
@@ -58,12 +60,27 @@ fog, extra-turn, mass-land-denial, alternate-win-condition.
 
 La même recherche est disponible dans l'onglet **Cartes** de l'interface.
 
+### Suivi des prix
+
+Chaque jour (et après chaque synchronisation), CardBrain relève le prix Cardmarket de chaque impression que
+tu possèdes, via Scryfall, et la valeur totale de la collection. Claude s'en sert avec `price_report` pour te
+conseiller : ce qui monte, ce qui baisse, ce qui vaut la peine d'être échangé ou revendu, ce qu'il faut acheter
+maintenant. L'historique commence au premier relevé : les variations apparaissent dès le deuxième jour.
+L'onglet **Prix** de l'interface montre la courbe de valeur, les variations sur 1, 7, 30 ou 90 jours et les
+cartes les plus chères.
+
+### En français
+
+Les noms, types et textes français de tes cartes sont récupérés sur Scryfall (une fois par carte) : l'interface
+les affiche, la recherche les comprend (`Anneau solaire`, `o:"piochez une carte"`) et Claude les reçoit.
+
 ### Sources de données
 
 - **Mythic Tools** : tes decks et classeurs (liens partagés).
-- **[Scryfall](https://scryfall.com/docs/api)** : mots-clés, prix EUR, rang EDHREC, game changers, recherche globale,
-  et tags fonctionnels ([Tagger](https://tagger.scryfall.com/)). Cartes enrichies chaque jour, tags chaque semaine
-  (~10 min en arrière-plan).
+- **[Scryfall](https://scryfall.com/docs/api)** : mots-clés, prix EUR, rang EDHREC, game changers, noms et textes
+  français, recherche globale, et tags fonctionnels ([Tagger](https://tagger.scryfall.com/)). Cartes et prix
+  chaque jour, tags chaque semaine (~15 min en arrière-plan). Une seule requête à la fois, en respectant les
+  limites de débit de Scryfall.
 - **[Commander Spellbook](https://commanderspellbook.com/)** : combos et estimation de bracket.
 - **[EDHREC](https://edhrec.com/)** : recommandations par commandant (pages JSON publiques, non officielles).
 

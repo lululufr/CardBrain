@@ -153,7 +153,10 @@ def search_library(
                    MAX({_num_expr('COALESCE(c.power, o.power)')}) AS power_num,
                    MAX({_num_expr('COALESCE(c.toughness, o.toughness)')}) AS toughness_num,
                    SUM(e.quantity) AS quantity, MAX(c.oracle_id) AS oracle_id,
-                   MAX(COALESCE(c.image_url, o.image_url)) AS image_url, MAX(c.printed_text) AS printed_text,
+                   MAX(COALESCE(c.image_url, o.image_url)) AS image_url,
+                   MAX(COALESCE(o.name_fr, CASE WHEN c.lang = 'fr' THEN c.printed_name END)) AS name_fr,
+                   MAX(COALESCE(o.type_line_fr, CASE WHEN c.lang = 'fr' THEN c.printed_type_line END)) AS type_line_fr,
+                   MAX(COALESCE(o.text_fr, CASE WHEN c.lang = 'fr' THEN c.printed_text END)) AS text_fr,
                    GROUP_CONCAT(DISTINCT c.scryfall_id) AS printings
             FROM cards c
             LEFT JOIN oracle_cards o ON o.oracle_id = c.oracle_id
@@ -175,11 +178,12 @@ def search_library(
         locations = [loc for p in r["printings"].split(",") for loc in locs.get(p, [])]
         if not verbose:
             cards.append(_compact({"name": r["name"], "mana_cost": r["mana_cost"], "type_line": r["type_line"],
-                                   "quantity": r["quantity"]}))
+                                   "quantity": r["quantity"],
+                                   "image_url": r["image_url"] if images else None}))
             continue
         cards.append(_compact({
             "name": r["name"],
-            "printed_name": r["printed_name"] if r["printed_name"] != r["name"] else None,
+            "name_fr": r["name_fr"] if r["name_fr"] and r["name_fr"] != r["name"] else None,
             "mana_cost": r["mana_cost"],
             "cmc": r["cmc"],
             "type_line": r["type_line"],
@@ -194,7 +198,8 @@ def search_library(
             "quantity": r["quantity"],
             "locations": locations,
             "image_url": r["image_url"] if images else None,
-            "printed_text": r["printed_text"] if images else None,
+            "type_line_fr": r["type_line_fr"] if images else None,
+            "text_fr": r["text_fr"] if images else None,
         }))
     return {"total": total, "offset": offset, "returned": len(cards), "cards": cards}
 
@@ -221,8 +226,8 @@ def _find_printings(conn: sqlite3.Connection, ref: str) -> list[sqlite3.Row]:
     ref = ref.strip()
     rows = conn.execute(
         "SELECT * FROM cards WHERE scryfall_id = ? OR oracle_id = ? OR name = ? COLLATE NOCASE "
-        "OR printed_name = ? COLLATE NOCASE",
-        (ref, ref, ref, ref),
+        "OR printed_name = ? COLLATE NOCASE OR oracle_id IN (SELECT o.oracle_id FROM oracle_cards o WHERE o.name_fr = ? COLLATE NOCASE)",
+        (ref, ref, ref, ref, ref),
     ).fetchall()
     if rows:
         oracle = rows[0]["oracle_id"]
@@ -313,9 +318,12 @@ def get_source_contents(conn: sqlite3.Connection, ref: str | int, images: bool =
         return None
     deck = conn.execute("SELECT * FROM decks WHERE source_id = ?", (src["id"],)).fetchone()
     rows = conn.execute(
-        """SELECT e.board, e.quantity, e.finish, c.name, c.printed_name, c.mana_cost, c.cmc, c.type_line,
-                  c.color_identity, c.set_code, c.collector_number, c.price_eur, c.image_url
+        """SELECT e.board, e.quantity, e.finish, c.name, c.mana_cost, c.cmc, c.type_line,
+                  COALESCE(o.name_fr, CASE WHEN c.lang = 'fr' THEN c.printed_name END) AS name_fr,
+                  c.color_identity, c.set_code, c.collector_number, c.price_eur,
+                  COALESCE(c.image_url, o.image_url) AS image_url
            FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id
+           LEFT JOIN oracle_cards o ON o.oracle_id = c.oracle_id
            WHERE e.source_id = ? ORDER BY c.cmc, c.name""",
         (src["id"],),
     ).fetchall()
@@ -325,7 +333,7 @@ def get_source_contents(conn: sqlite3.Connection, ref: str | int, images: bool =
         groups = boards.setdefault(r["board"], OrderedDict((t, []) for t in (*TYPE_ORDER, "Other")))
         groups[type_category(r["type_line"])].append(_compact({
             "quantity": r["quantity"], "name": r["name"],
-            "printed_name": r["printed_name"] if r["printed_name"] != r["name"] else None,
+            "name_fr": r["name_fr"] if r["name_fr"] and r["name_fr"] != r["name"] else None,
             "mana_cost": r["mana_cost"], "type_line": r["type_line"],
             "set": r["set_code"], "number": r["collector_number"],
             "foil": True if r["finish"] in ("foil", "etched") else None,
@@ -375,8 +383,8 @@ def check_cards(conn: sqlite3.Connection, lines: list[str]) -> dict[str, Any]:
         name = (m["name"] if m else raw).strip()
         rows = conn.execute(
             "SELECT scryfall_id, name, oracle_id FROM cards WHERE name = ? COLLATE NOCASE "
-            "OR printed_name = ? COLLATE NOCASE OR name LIKE ? COLLATE NOCASE",
-            (name, name, f"{name} // %"),
+            "OR printed_name = ? COLLATE NOCASE OR name LIKE ? COLLATE NOCASE OR oracle_id IN (SELECT o.oracle_id FROM oracle_cards o WHERE o.name_fr = ? COLLATE NOCASE)",
+            (name, name, f"{name} // %", name),
         ).fetchall()
         names = {r["name"] for r in rows}
         if len(names) > 1:

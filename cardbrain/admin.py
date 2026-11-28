@@ -16,13 +16,13 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
-from . import library, store, updates
+from . import library, prices, store, updates
 from .config import Settings
 from .db import Database, utcnow
 from .mythic.links import InvalidLinkError, parse_link
 from .oauth import CardBrainOAuthProvider
 from .security import ALL_SCOPES, SCOPE_READ, SCOPE_WRITE, STATIC_TOKEN_PREFIX, constant_time_equals, hash_token, new_token
-from .external.scryfall import TAGS
+from .external.scryfall import TAG_LABELS
 from .query import QueryError
 from .services import Services
 
@@ -31,10 +31,11 @@ CSRF_COOKIE = "cb_csrf"
 SCOPE_LABELS = {SCOPE_READ: "Lire la bibliothèque et les decks", SCOPE_WRITE: "Modifier les decks (à venir)"}
 SYMBOL_URL = "https://svgs.scryfall.io/card-symbols/{}.svg"
 LIBRARY_CHIPS = [
-    ("Commandants", "is:commander"), ("Ramp", "otag:ramp"), ("Pioche", "otag:draw or otag:card-advantage"),
-    ("Removal", "otag:removal"), ("Wipes", "otag:board-wipe"), ("Contresorts", "otag:counterspell"),
+    ("Commandants", "is:commander"), ("Accélération", "otag:ramp"), ("Pioche", "otag:draw or otag:card-advantage"),
+    ("Retrait", "otag:removal"), ("Destructions", "otag:board-wipe"), ("Contresorts", "otag:counterspell"),
     ("Tuteurs", "otag:tutor"), ("Game changers", "is:gamechanger"), ("Dans un classeur", "in:binder"),
-    ("Créatures ≤ 3", "t:creature mv<=3"), ("Terrains", "t:land -t:basic"), ("Les plus jouées", "order:edhrec"),
+    ("Créatures ≤ 3", "t:creature mv<=3"), ("Terrains", "t:land -t:basic"), ("Plus chères", "order:eur"),
+    ("Plus jouées", "order:edhrec"),
 ]
 
 
@@ -59,8 +60,71 @@ def identity_html(identity: str | None) -> Markup:
     return Markup('<span class="identity">' + "".join(_symbol(c) for c in letters) + "</span>")
 
 
+TYPE_FR = {
+    "Creature": "Créatures", "Planeswalker": "Planeswalkers", "Battle": "Batailles", "Instant": "Éphémères",
+    "Sorcery": "Rituels", "Artifact": "Artefacts", "Enchantment": "Enchantements", "Land": "Terrains",
+    "Other": "Autres",
+}
+FR_LABELS = {
+    "board": {"commander": "Commandant", "main": "Bibliothèque", "sideboard": "Réserve", "maybeboard": "Peut-être",
+              "binder": "Cartes"},
+    "trigger": {"manual": "manuelle", "schedule": "planifiée", "add": "ajout", "mcp": "Claude", "test": "test",
+                "e2e": "test"},
+    "status": {"ok": "réussie", "partial": "partielle", "error": "échec", "running": "en cours"},
+}
+
+
+def thumb_url(url: str | None) -> str | None:
+    """Card image -> art crop (Scryfall and Mythic Tools both serve one next to the full image)."""
+    if not url:
+        return None
+    return url.replace("/normal/", "/art_crop/").replace("/large/", "/art_crop/")
+
+
+def format_datetime(value: str | None, tz: str) -> str:
+    if not value:
+        return "—"
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    try:
+        dt = datetime.fromisoformat(value)
+    except ValueError:
+        return value
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(ZoneInfo(tz))
+    return dt.strftime("%d/%m/%Y %H:%M")
+
+
+def format_day(value: str | None) -> str:
+    if not value:
+        return "—"
+    parts = value[:10].split("-")
+    return "/".join(reversed(parts)) if len(parts) == 3 else value
+
+
+def format_eur(value: float | None, sign: bool = False) -> str:
+    if value is None:
+        return "—"
+    text = f"{abs(value):,.2f}".replace(",", " ").replace(".", ",")
+    prefix = ("+" if value > 0 else "−" if value < 0 else "") if sign else ("−" if value < 0 else "")
+    return f"{prefix}{text} €"
+
+
+def sparkline(points: list[float], width: int = 300, height: int = 80) -> dict[str, str] | None:
+    if len(points) < 2:
+        return None
+    lo, hi = min(points), max(points)
+    span = (hi - lo) or 1
+    step = width / (len(points) - 1)
+    coords = [(round(i * step, 1), round(height - 4 - (v - lo) / span * (height - 8), 1)) for i, v in enumerate(points)]
+    line = " ".join(f"{x},{y}" for x, y in coords)
+    return {"line": line, "area": f"0,{height} {line} {width},{height}", "viewbox": f"0 0 {width} {height}"}
+
+
 def _section(path: str) -> str:
-    for prefix, name in (("/library", "library"), ("/access", "access"), ("/oauth", "access"), ("/system", "system")):
+    for prefix, name in (("/library", "library"), ("/prices", "prices"), ("/access", "access"), ("/oauth", "access"),
+                         ("/system", "system")):
         if path.startswith(prefix):
             return name
     return "sources"
@@ -73,7 +137,14 @@ def build_admin_app(svc: Services) -> FastAPI:
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.globals["scope_labels"] = SCOPE_LABELS
-    templates.env.globals["tag_labels"] = TAGS
+    templates.env.globals["tag_labels"] = TAG_LABELS
+    templates.env.globals["fr"] = FR_LABELS
+    templates.env.filters["thumb"] = thumb_url
+    templates.env.filters["type_fr"] = lambda t: TYPE_FR.get(t, t)
+    templates.env.filters["tag_fr"] = lambda t: TAG_LABELS.get(t, t)
+    templates.env.filters["dt"] = lambda v: format_datetime(v, settings.timezone)
+    templates.env.filters["day"] = format_day
+    templates.env.filters["eur"] = format_eur
     templates.env.filters["mana"] = mana_html
     templates.env.filters["identity"] = identity_html
 
@@ -82,7 +153,7 @@ def build_admin_app(svc: Services) -> FastAPI:
     })
     csp = (
         "default-src 'self'; img-src 'self' data: https://*.scryfall.io https://mythictools.io; "
-        "style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
+        "style-src 'self'; "
         "script-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
         f"form-action 'self' {' '.join(redirect_origins)}"
     )
@@ -143,7 +214,14 @@ def build_admin_app(svc: Services) -> FastAPI:
             sources = library.list_sources(conn)
             stats = library.library_stats(conn)
             runs = [dict(r) for r in conn.execute("SELECT * FROM sync_runs ORDER BY id DESC LIMIT 8")]
-        return render(request, "index.html", sources=sources, stats=stats, runs=runs)
+            # One picture per source: the commander for decks, the priciest card for binders.
+            images = {r["source_id"]: r["image_url"] for r in conn.execute("""
+                SELECT e.source_id, COALESCE(c.image_url, o.image_url) AS image_url FROM entries e
+                JOIN cards c ON c.scryfall_id = e.scryfall_id LEFT JOIN oracle_cards o ON o.oracle_id = c.oracle_id
+                WHERE COALESCE(c.image_url, o.image_url) IS NOT NULL
+                GROUP BY e.source_id HAVING MAX((e.board = 'commander') * 100000 + COALESCE(c.price_eur, 0))
+            """)}
+        return render(request, "index.html", sources=sources, stats=stats, runs=runs, images=images)
 
     @app.get("/sources/{source_id}", response_class=HTMLResponse)
     async def source_detail(request: Request, source_id: int):
@@ -179,6 +257,17 @@ def build_admin_app(svc: Services) -> FastAPI:
             error = str(exc)
         return render(request, "library.html", result=result, q=q, page=page, limit=limit, query_error=error,
                       chips=LIBRARY_CHIPS)
+
+    @app.get("/prices", response_class=HTMLResponse)
+    def prices_page(request: Request, days: int = 7):
+        days = days if days in (1, 7, 30, 90) else 7
+        with db.tx() as conn:
+            report = prices.report(conn, days=days, limit=12)
+            report["movers"] = prices.movers(conn, days=days, limit=12, images=True)
+            report["most_valuable"] = prices.most_valuable(conn, limit=12, images=True)
+            report["valuable_in_binders"] = prices.most_valuable(conn, limit=12, binder_only=True, images=True)
+        spark = sparkline([p["value_eur"] for p in report["value_series"]])
+        return render(request, "prices.html", report=report, days=days, spark=spark)
 
     @app.get("/access", response_class=HTMLResponse)
     def access_page(request: Request, new_token_value: str | None = None):
@@ -258,6 +347,8 @@ def build_admin_app(svc: Services) -> FastAPI:
     async def system_enrich():
         async def run():
             await svc.enricher.enrich_library(max_age_days=0)
+            await svc.enricher.snapshot_prices()
+            await svc.enricher.fetch_french(limit=5000)
             await svc.enricher.refresh_tags(force=True)
         task = asyncio.create_task(run())
         background.add(task)

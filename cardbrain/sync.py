@@ -82,12 +82,13 @@ class SyncService:
                 )
             log.info("sync run %s (%s): %s ok, %s failed", run_id, trigger, ok, failed)
 
-            if self.enricher and ok:
-                try:
-                    await self.enricher.enrich_library()
-                except Exception:  # enrichment is best effort; the sync itself succeeded
-                    log.exception("Scryfall enrichment after sync failed")
-            return int(run_id)
+        # Outside the lock: enrichment can take minutes the first time and must not block other syncs.
+        if self.enricher and ok:
+            try:
+                await self.enricher.after_sync()
+            except Exception:  # best effort; the sync itself succeeded
+                log.exception("Scryfall enrichment after sync failed")
+        return int(run_id)
 
     async def _sync_one(self, source_id: int, url: str) -> None:
         link = parse_link(url)

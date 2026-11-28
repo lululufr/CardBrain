@@ -1,75 +1,75 @@
 {% extends "base.html" %}
 {% block title %}Cartes · CardBrain{% endblock %}
 {% block content %}
-<section class="panel">
-  <h2>Mes cartes</h2>
+<section class="block">
   <form method="get" action="/library" class="field-row">
     <input type="search" name="q" value="{{ q }}" autocomplete="off" autocapitalize="off" spellcheck="false"
-           enterkeyhint="search" placeholder='otag:removal id<=ur   ·   o:"draw a card"   ·   Île'>
+           enterkeyhint="search" placeholder="Nom, ou ex. otag:removal id<=ur">
     <button type="submit">Chercher</button>
   </form>
   <div class="chips">
-    {% for label, query in chips %}<a class="chip" href="/library?q={{ query|urlencode }}">{{ label }}</a>{% endfor %}
+    {% for label, query in chips %}<a class="chip {{ 'on' if q == query }}" href="/library?q={{ query|urlencode }}">{{ label }}</a>{% endfor %}
   </div>
   <details class="help">
-    <summary>Syntaxe de recherche (façon Scryfall)</summary>
+    <summary>Syntaxe de recherche</summary>
     <table>
-      <tr><td><code>Île</code> <code>!"Sol Ring"</code></td><td>nom (anglais ou français), exact avec !</td></tr>
-      <tr><td><code>o:"draw a card"</code> <code>o:/scry \d/</code></td><td>texte de règles, regex entre / /</td></tr>
-      <tr><td><code>t:creature</code> <code>t:elf</code></td><td>type</td></tr>
-      <tr><td><code>id&lt;=ur</code> <code>id:jund</code></td><td>identité couleur (rentre dans un commandant izzet…)</td></tr>
-      <tr><td><code>c:r</code> <code>c=ur</code> <code>c:m</code></td><td>couleurs (contient, exactement, multicolore)</td></tr>
-      <tr><td><code>mv&lt;=3</code> <code>pow&gt;=4</code> <code>tou&gt;pow</code></td><td>valeur de mana, force, endurance</td></tr>
-      <tr><td><code>otag:ramp</code> <code>otag:board-wipe</code></td><td>rôle de la carte (tags Scryfall)</td></tr>
-      <tr><td><code>kw:flying</code> <code>is:commander</code> <code>is:gamechanger</code></td><td>mot-clé, propriétés</td></tr>
-      <tr><td><code>f:commander</code> <code>r&gt;=rare</code> <code>eur&lt;2</code></td><td>légalité, rareté, prix</td></tr>
+      <tr><td><code>Anneau</code> <code>!"Sol Ring"</code></td><td>nom (français ou anglais), exact avec !</td></tr>
+      <tr><td><code>o:"piochez"</code> <code>o:/scry \d/</code></td><td>texte de la carte (français ou anglais), regex entre / /</td></tr>
+      <tr><td><code>t:créature</code> <code>t:elf</code></td><td>type</td></tr>
+      <tr><td><code>id&lt;=ur</code> <code>id:jund</code></td><td>identité couleur (jouable sous un commandant izzet…)</td></tr>
+      <tr><td><code>c:r</code> <code>c=ur</code> <code>c:m</code></td><td>couleurs : contient, exactement, multicolore</td></tr>
+      <tr><td><code>mv&lt;=3</code> <code>pow&gt;=4</code></td><td>valeur de mana, force, endurance</td></tr>
+      <tr><td><code>otag:ramp</code> <code>otag:board-wipe</code></td><td>rôle de la carte</td></tr>
+      <tr><td><code>kw:flying</code> <code>is:commander</code></td><td>mot-clé (anglais), propriétés</td></tr>
+      <tr><td><code>f:commander</code> <code>eur&lt;2</code></td><td>légalité, prix</td></tr>
       <tr><td><code>in:binder</code> <code>deck:Jace</code> <code>qty&gt;=2</code></td><td>où sont les exemplaires</td></tr>
-      <tr><td><code>a or b</code> <code>-t:land</code> <code>( … )</code></td><td>ou, négation, parenthèses</td></tr>
-      <tr><td><code>order:edhrec</code> <code>order:eur</code></td><td>tri (popularité, prix, cmc, qty…)</td></tr>
+      <tr><td><code>a or b</code> <code>-t:land</code> <code>( … )</code></td><td>ou, sauf, parenthèses</td></tr>
+      <tr><td><code>order:eur</code> <code>order:edhrec</code></td><td>tri par prix, popularité, cmc, qty…</td></tr>
     </table>
   </details>
 </section>
 
 {% if query_error %}<div class="flash flash-err">{{ query_error }}</div>{% endif %}
 
-<section>
-  <p class="muted small">{{ result.total }} carte{{ "s" if result.total != 1 }}</p>
+<p class="muted small">{{ result.total }} carte{{ "s" if result.total != 1 }}</p>
+{% if result.cards %}
+<div class="rows">
   {% for c in result.cards %}
-  <details class="card-row">
-    <summary>
-      <span class="qty">{{ c.quantity }}</span>
+  <details class="card">
+    <summary class="row">
+      {% if c.image_url %}<img class="thumb" src="{{ c.image_url|thumb }}" alt="" loading="lazy">{% else %}<span class="thumb"></span>{% endif %}
       <span class="minw0">
-        <span class="card-name">{{ c.name }}</span>
-        <span class="card-sub truncate">{{ c.type_line }}{% if c.printed_name %} · {{ c.printed_name }}{% endif %}</span>
+        <span class="name">{{ c.name_fr or c.name }}</span>
+        <span class="sub">{% if c.quantity > 1 %}×{{ c.quantity }} · {% endif %}{{ c.type_line_fr or c.type_line }}</span>
       </span>
-      {{ c.mana_cost|mana }}
+      <span class="right">{{ c.mana_cost|mana }}</span>
     </summary>
     <div class="card-body">
       {% if c.image_url %}<img class="card-img" src="{{ c.image_url }}" alt="{{ c.name }}" loading="lazy">{% endif %}
       <div class="minw0">
-        {% if c.oracle_text %}<p class="oracle">{{ c.oracle_text }}</p>{% endif %}
-        {% if c.printed_text and c.printed_text != c.oracle_text %}<p class="oracle muted small">{{ c.printed_text }}</p>{% endif %}
+        {% if c.name_fr %}<p class="muted small mt0">{{ c.name }}</p>{% endif %}
+        <p class="oracle">{{ c.text_fr or c.oracle_text or "" }}</p>
         <dl class="kv">
           <dt>Identité</dt><dd>{{ c.color_identity|identity }}</dd>
           {% if c.power is defined and c.power is not none %}<dt>F/E</dt><dd>{{ c.power }}/{{ c.toughness }}</dd>{% endif %}
-          {% if c.edhrec_rank %}<dt>EDHREC</dt><dd>#{{ c.edhrec_rank }}</dd>{% endif %}
-          {% if c.price_eur %}<dt>Prix</dt><dd>{{ "%.2f"|format(c.price_eur) }} €</dd>{% endif %}
-          <dt>Où</dt><dd>{% for l in c.locations %}{{ l.quantity }}× {{ l.source }}{% if l.board and l.board != "binder" %} <span class="muted">({{ l.board }})</span>{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>
+          {% if c.price_eur %}<dt>Prix</dt><dd>{{ c.price_eur|eur }}</dd>{% endif %}
+          {% if c.edhrec_rank %}<dt>EDHREC</dt><dd>n° {{ c.edhrec_rank }}</dd>{% endif %}
+          <dt>Où</dt><dd>{% for l in c.locations %}{{ l.quantity }}× {{ l.source }}{% if l.board and l.board != "binder" %} <span class="muted">({{ fr.board.get(l.board, l.board)|lower }})</span>{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>
         </dl>
-        {% if c.tags or c.keywords or c.game_changer %}
+        {% if c.tags or c.game_changer %}
         <div class="tags">
           {% if c.game_changer %}<span class="pill pill-err">game changer</span>{% endif %}
-          {% for t in c.tags or [] %}<a class="pill pill-gold" href="/library?q={{ ('otag:' ~ t)|urlencode }}" title="{{ tag_labels.get(t, '') }}">{{ t }}</a>{% endfor %}
-          {% for k in c.keywords or [] %}<span class="pill">{{ k }}</span>{% endfor %}
+          {% for t in c.tags or [] %}<a class="pill pill-accent" href="/library?q={{ ('otag:' ~ t)|urlencode }}">{{ t|tag_fr }}</a>{% endfor %}
         </div>
         {% endif %}
       </div>
     </div>
   </details>
   {% endfor %}
-  <div class="pager">
-    {% if page > 0 %}<a class="button secondary small" href="?q={{ q|urlencode }}&page={{ page - 1 }}">← Précédent</a>{% else %}<span></span>{% endif %}
-    {% if (page + 1) * limit < result.total %}<a class="button secondary small" href="?q={{ q|urlencode }}&page={{ page + 1 }}">Suivant →</a>{% endif %}
-  </div>
-</section>
+</div>
+{% endif %}
+<div class="pager">
+  {% if page > 0 %}<a class="button secondary small" href="?q={{ q|urlencode }}&page={{ page - 1 }}">← Précédent</a>{% else %}<span></span>{% endif %}
+  {% if (page + 1) * limit < result.total %}<a class="button secondary small" href="?q={{ q|urlencode }}&page={{ page + 1 }}">Suivant →</a>{% endif %}
+</div>
 {% endblock %}

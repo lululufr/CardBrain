@@ -14,7 +14,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from . import library
+from . import library, prices
 from .analysis import ownership, tags_by_oracle
 from .external.http import ExternalError
 from .external.scryfall import TAGS, upsert_oracle_cards
@@ -46,7 +46,11 @@ Building a deck:
 3. find_combos with use_library=true to discover combos the user can already assemble or is one card away from.
 4. analyze_deck on your final list: legality, curve, roles vs. typical Commander ranges, mana sources,
    official bracket estimate (game changers, MLD, extra turns, 2-card combos), combos, price of missing cards.
-Prefer cards the user owns; when suggesting purchases, give prices. Data is as fresh as the last sync;
+Prefer cards the user owns; when suggesting purchases, give prices.
+
+Prices: price_report gives the library value over time, gainers/losers and valuable cards sitting in binders
+(daily Cardmarket snapshots, history starts when tracking began); price_history gives one card's curve.
+Names: results carry name_fr (French name) when known; answer with French card names when the user does. Data is as fresh as the last sync;
 call trigger_sync if the user just changed something in Mythic Tools.
 """
 
@@ -339,6 +343,27 @@ def build_public_app(svc: Services) -> Starlette:
                 have += min(c["owned"], c["quantity"])
         data["owned_summary"] = {"owned": have, "total": total, "missing": total - have}
         return data
+
+    # --- prices -----------------------------------------------------------------------------------
+
+    @server.tool(annotations=READ_ONLY)
+    async def price_report(
+        days: Annotated[int, Field(ge=1, le=365, description="Window for movers (7 = last week, 30 = last month)")] = 7,
+        limit: Annotated[int, Field(ge=1, le=50)] = 10,
+    ) -> dict[str, Any]:
+        """Price overview of the owned library (Cardmarket EUR via Scryfall, one snapshot per day): current value,
+        change over 7 and 30 days, biggest gainers and losers over `days` (weighted by owned quantity, foil-aware),
+        most valuable copies, valuable cards sleeping in binders, and the daily value series. Use it to advise
+        the user: what is rising, what to sell or trade, what to protect, when to buy a missing card."""
+        return await q(prices.report, days=days, limit=limit)
+
+    @server.tool(annotations=READ_ONLY)
+    async def price_history(
+        card: Annotated[str, Field(description="Owned card name (English or French)")],
+    ) -> dict[str, Any]:
+        """Daily price history (EUR, EUR foil, USD) of each owned printing of a card since tracking started."""
+        result = await q(prices.card_history, card)
+        return result or {"found": False, "message": f"'{card}' n'est pas dans la bibliothèque."}
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=True, openWorldHint=True))
     async def trigger_sync() -> dict[str, Any]:

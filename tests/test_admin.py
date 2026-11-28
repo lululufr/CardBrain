@@ -77,7 +77,7 @@ def test_system_update_request_and_status(settings, svc):
     app = build_admin_app(svc)
     with TestClient(app, base_url="https://admin.example.internal") as client:
         page = client.get("/system")
-        assert "Nouvelle fonctionnalité" in page.text and "2 commit(s) en attente" in page.text
+        assert "Nouvelle fonctionnalité" in page.text and "2 en attente" in page.text
         assert 'title="Mise à jour disponible"' in client.get("/").text  # badge in the nav
         client.post("/system/update", data={"csrf": client.cookies["cb_csrf"], "action": "check"})
         assert (settings.data_dir / "update-request").read_text() == "check"

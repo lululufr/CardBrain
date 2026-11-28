@@ -56,6 +56,22 @@ TAGS: dict[str, str] = {
     "alternate-win-condition": "condition de victoire alternative",
 }
 
+# Short French labels for the admin UI.
+TAG_LABELS: dict[str, str] = {
+    "ramp": "Accélération", "mana-rock": "Pierre de mana", "mana-dork": "Créature de mana",
+    "land-ramp": "Terrains en plus", "cost-reducer": "Réduction de coût", "mana-doubler": "Doubleur de mana",
+    "draw": "Pioche", "card-advantage": "Avantage de cartes", "cantrip": "Cantrip", "loot": "Pioche-défausse",
+    "wheel": "Roue", "tutor": "Tuteur", "removal": "Retrait", "creature-removal": "Retrait de créature",
+    "artifact-removal": "Retrait d'artefact", "enchantment-removal": "Retrait d'enchantement",
+    "board-wipe": "Destruction de masse", "counterspell": "Contresort", "bounce": "Renvoi en main",
+    "graveyard-hate": "Anti-cimetière", "protection": "Protection", "recursion": "Récursion",
+    "reanimate": "Réanimation", "sac-outlet": "Sacrifice", "blink": "Clignotement", "clone": "Clone",
+    "copy": "Copie", "anthem": "Bonus global", "lord": "Seigneur", "gives-haste": "Célérité",
+    "untapper": "Dégagement", "discard": "Défausse", "mill": "Meule", "self-mill": "Auto-meule",
+    "burn": "Blessures directes", "lifegain": "Gain de vie", "fog": "Brouillard", "extra-turn": "Tour supplémentaire",
+    "mass-land-denial": "Destruction de terrains", "alternate-win-condition": "Victoire alternative",
+}
+
 COLOR_ORDER = "WUBRG"
 
 
@@ -188,6 +204,36 @@ class Scryfall:
             found.extend(normalize(c) for c in data.get("data", []))
             missing.extend(data.get("not_found", []))
         return found, missing
+
+    async def collection_raw(self, identifiers: list[dict[str, str]], ttl: int | None = 6 * 3600) -> list[dict[str, Any]]:
+        """Raw Scryfall card objects (used for per-printing prices)."""
+        found: list[dict[str, Any]] = []
+        for i in range(0, len(identifiers), 75):
+            data = await self.http.post_json(f"{API}/cards/collection", {"identifiers": identifiers[i:i + 75]}, ttl=ttl)
+            found.extend(data.get("data", []))
+        return found
+
+    async def french(self, oracle_id: str) -> dict[str, str | None] | None:
+        """Most recent French printing of a card: printed name, type line and rules text."""
+        try:
+            data = await self.http.get_json(f"{API}/cards/search", params={
+                "q": f"oracleid:{oracle_id} lang:fr", "unique": "prints", "order": "released", "dir": "desc",
+            }, ttl=30 * 24 * 3600)
+        except NotFoundError:
+            return None
+        cards = data.get("data") or []
+        if not cards:
+            return None
+        best = next((c for c in cards if c.get("printed_type_line")), cards[0])
+
+        def face(card: dict[str, Any], key: str) -> str | None:
+            if card.get(key):
+                return card[key]
+            faces = [f.get(key) for f in card.get("card_faces") or [] if f.get(key)]
+            return " // ".join(faces) if faces else None
+
+        return {"name_fr": face(best, "printed_name"), "type_line_fr": face(best, "printed_type_line"),
+                "text_fr": face(best, "printed_text")}
 
     async def named(self, name: str) -> dict[str, Any] | None:
         try:

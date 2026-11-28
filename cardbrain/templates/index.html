@@ -1,82 +1,65 @@
 {% extends "base.html" %}
 {% block content %}
 <section class="stats">
-  <div class="stat"><span class="stat-value">{{ stats.unique_cards }}</span><span class="stat-label">cartes uniques</span></div>
-  <div class="stat"><span class="stat-value">{{ stats.copies }}</span><span class="stat-label">exemplaires</span></div>
-  <div class="stat"><span class="stat-value">{{ "%.0f"|format(stats.value_eur) }} €</span><span class="stat-label">valeur</span></div>
-  <div class="stat"><span class="stat-value">{{ stats.sources }}</span><span class="stat-label">sources</span></div>
+  <div class="stat"><b>{{ stats.unique_cards }}</b><span>cartes uniques</span></div>
+  <div class="stat"><b>{{ stats.copies }}</b><span>exemplaires</span></div>
+  <a class="stat" href="/prices"><b>{{ stats.value_eur|eur }}</b><span>valeur estimée</span></a>
+  <div class="stat"><b>{{ stats.sources }}</b><span>sources</span></div>
 </section>
 
-<section class="panel">
+<section class="block">
   <h2>Ajouter un deck ou un classeur</h2>
   <form method="post" action="/sources" class="field-row">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <input type="url" name="url" required inputmode="url" autocomplete="off"
-           placeholder="https://mythic.tools/user/…/deck/…">
+    <input type="url" name="url" required inputmode="url" autocomplete="off" placeholder="Lien Mythic Tools">
     <button type="submit">Ajouter</button>
   </form>
-  <p class="hint">Lien d'un deck ou d'une liste de collection Mythic Tools, partagé (« non répertorié » ou « public »). La synchro démarre aussitôt.</p>
+  <p class="hint">Deck ou liste de collection partagé (« non répertorié » ou « public »). La synchronisation démarre aussitôt.</p>
 </section>
 
-<section class="panel">
-  <div class="panel-head">
-    <h2>Decks &amp; classeurs</h2>
-    <form method="post" action="/sync">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <button type="submit" class="secondary small">Tout synchroniser</button>
-    </form>
-  </div>
-  {% if sources %}
-  <div class="list">
-    {% for s in sources %}
-    <article class="item">
-      <div class="item-head">
-        <div class="minw0">
-          <a class="item-title" href="/sources/{{ s.id }}">{{ s.name or "(en attente de synchro)" }}</a>
-          {% if s.commander %}<div class="card-sub">{{ s.commander }}{% if s.partner %} + {{ s.partner }}{% endif %}</div>{% endif %}
-        </div>
-        {% if s.kind == "deck" %}{{ (s.colors or "")|identity }}{% else %}<span class="pill">Classeur</span>{% endif %}
-      </div>
-      <div class="item-meta">
-        {% if s.format %}<span>{{ s.format }}</span>{% endif %}
-        <span>{{ s.card_count or 0 }} cartes</span>
-        {% if s.status == "ok" %}<span class="pill pill-ok">synchro {{ (s.last_synced_at or "")[:16]|replace("T", " ") }}</span>
-        {% elif s.status == "error" %}<span class="pill pill-err">erreur</span>
-        {% else %}<span class="pill">en attente</span>{% endif %}
-      </div>
-      {% if s.status == "error" and s.last_error %}<p class="small error-text">{{ s.last_error }}</p>{% endif %}
-      <div class="actions">
-        <a class="button secondary small" href="/sources/{{ s.id }}">Ouvrir</a>
-        <form method="post" action="/sources/{{ s.id }}/sync"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary small">Synchroniser</button></form>
-        <form method="post" action="/sources/{{ s.id }}/delete"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger small">Retirer</button></form>
-        <a class="button secondary small" href="{{ s.url }}" target="_blank" rel="noreferrer noopener">Mythic ↗</a>
-      </div>
-    </article>
-    {% endfor %}
-  </div>
-  {% else %}
-  <p class="muted">Aucune source pour l'instant : colle un lien de deck ou de classeur ci-dessus.</p>
-  {% endif %}
-</section>
+<div class="block-head section-title">
+  <h2>Decks et classeurs</h2>
+  <form method="post" action="/sync">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="submit" class="secondary small">Tout synchroniser</button>
+  </form>
+</div>
+{% if sources %}
+<div class="rows">
+  {% for s in sources %}
+  <a class="row" href="/sources/{{ s.id }}">
+    {% set img = images.get(s.id) %}
+    {% if img %}<img class="thumb" src="{{ img|thumb }}" alt="" loading="lazy">{% else %}<span class="thumb"></span>{% endif %}
+    <span class="minw0">
+      <span class="name">{{ s.name or "En attente de synchronisation" }}</span>
+      <span class="sub">
+        {% if s.kind == "deck" %}{{ s.commander or s.format or "Deck" }}{% else %}Classeur{% endif %}
+        · {{ s.card_count or 0 }} cartes
+        {% if s.status == "error" %} · <span class="down">erreur</span>{% elif s.status != "ok" %} · en attente{% endif %}
+      </span>
+    </span>
+    <span class="right">{% if s.kind == "deck" %}{{ (s.colors or "")|identity }}{% endif %}</span>
+  </a>
+  {% endfor %}
+</div>
+{% else %}
+<p class="muted">Aucune source pour l'instant : colle un lien de deck ou de classeur ci-dessus.</p>
+{% endif %}
 
-<section class="panel">
-  <h2>Synchronisations</h2>
-  <p class="hint mt0">Automatique : <code>{{ settings.sync_cron }}</code> ({{ settings.timezone }}).</p>
-  {% if runs %}
-  <div class="list mt10">
-    {% for r in runs %}
-    <div class="item">
-      <div class="item-head">
-        <span class="small">#{{ r.id }} · {{ r.trigger }} · {{ (r.started_at or "")[:16]|replace("T", " ") }}</span>
-        {% if r.status == "ok" %}<span class="pill pill-ok">ok</span>
-        {% elif r.status == "running" %}<span class="pill pill-info">en cours</span>
-        {% else %}<span class="pill pill-err">{{ r.status }}</span>{% endif %}
-      </div>
-      <div class="item-meta">{{ r.sources_ok }} ok · {{ r.sources_failed }} en erreur</div>
-      {% if r.message %}<pre class="small mt10">{{ r.message }}</pre>{% endif %}
-    </div>
-    {% endfor %}
+<h2 class="section-title">Synchronisations</h2>
+{% if runs %}
+<div class="rows">
+  {% for r in runs %}
+  <div class="row no-thumb">
+    <span class="minw0">
+      <span class="name">{{ r.started_at|dt }}</span>
+      <span class="sub">{{ fr.trigger.get(r.trigger, r.trigger) }} · {{ r.sources_ok }} réussie(s){% if r.sources_failed %}, {{ r.sources_failed }} en échec{% endif %}</span>
+      {% if r.message %}<span class="sub down">{{ r.message }}</span>{% endif %}
+    </span>
+    <span class="right"><span class="pill {{ 'pill-ok' if r.status == 'ok' else ('pill-info' if r.status == 'running' else 'pill-err') }}">{{ fr.status.get(r.status, r.status) }}</span></span>
   </div>
-  {% else %}<p class="muted">Aucune synchronisation pour l'instant.</p>{% endif %}
-</section>
+  {% endfor %}
+</div>
+<p class="hint">Synchronisation automatique : <code>{{ settings.sync_cron }}</code> ({{ settings.timezone }}).</p>
+{% else %}<p class="muted">Aucune synchronisation pour l'instant.</p>{% endif %}
 {% endblock %}

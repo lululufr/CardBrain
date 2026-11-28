@@ -2,66 +2,55 @@
 {% block title %}Système · CardBrain{% endblock %}
 {% block content %}
 {% set st = info.status or {} %}
-<section class="panel">
-  <h2>Version</h2>
-  <p><code>{{ running.commit }}</code> {% if running.subject %}<span class="muted">{{ running.subject }}</span>{% endif %}</p>
-  {% if running.date %}<p class="small muted">{{ running.date[:16]|replace("T", " ") }}</p>{% endif %}
-</section>
-
-<section class="panel">
-  <div class="panel-head">
+<section class="block">
+  <div class="block-head">
     <h2>Mises à jour</h2>
-    {% if st.state == "up_to_date" %}<span class="pill pill-ok">À jour</span>
-    {% elif st.state == "available" %}<span class="pill pill-info">Disponible</span>
-    {% elif st.state == "ok" %}<span class="pill pill-ok">Mis à jour</span>
-    {% elif st.state in ("failed", "rolled_back") %}<span class="pill pill-err">{{ "Retour arrière" if st.state == "rolled_back" else "Échec" }}</span>
-    {% elif st.state %}<span class="pill">{{ st.state }}</span>{% endif %}
+    {% if st.state == "up_to_date" %}<span class="pill pill-ok">à jour</span>
+    {% elif st.state == "available" %}<span class="pill pill-info">disponible</span>
+    {% elif st.state == "ok" %}<span class="pill pill-ok">mise à jour faite</span>
+    {% elif st.state in ("failed", "rolled_back") %}<span class="pill pill-err">{{ "retour arrière" if st.state == "rolled_back" else "échec" }}</span>
+    {% elif st.state in ("checking", "running") %}<span class="pill pill-info">en cours</span>{% endif %}
   </div>
+  <dl class="kv">
+    <dt>Version</dt><dd><code>{{ running.commit }}</code>{% if running.subject %} <span class="muted">{{ running.subject }}</span>{% endif %}</dd>
+    {% if info.enabled %}
+    <dt>Sur GitHub</dt><dd>{% if st.remote %}<code>{{ st.remote }}</code> <span class="muted">{{ st.remote_subject }}</span>{% if st.pending_commits %} · {{ st.pending_commits }} en attente{% endif %}{% else %}—{% endif %}</dd>
+    <dt>Automatique</dt><dd>{{ "toutes les 10 minutes" if st.auto_update is not defined or st.auto_update else "désactivée" }}</dd>
+    <dt>Vérifié le</dt><dd>{{ st.updated_at|dt }}</dd>
+    {% endif %}
+  </dl>
+  {% if st.message %}<p class="small">{{ st.message }}</p>{% endif %}
   {% if not info.enabled %}
-    <p class="muted small">Les mises à jour ne sont pas gérées par CardBrain dans ce mode d'installation
-      (Docker ou lancement manuel). Avec Docker : <code>git pull &amp;&amp; docker compose up -d --build</code>.</p>
+  <p class="hint">Installation Docker ou manuelle : les mises à jour se font en dehors de CardBrain (<code>git pull &amp;&amp; docker compose up -d --build</code>).</p>
   {% else %}
-    {% if busy %}<div class="flash flash-ok">Opération en cours… recharge la page dans quelques instants.</div>{% endif %}
-    {% if st.message %}<p class="small">{{ st.message }}</p>{% endif %}
-    <dl class="kv">
-      <dt>Installé</dt><dd>{% if st.current %}<code>{{ st.current }}</code> <span class="muted">{{ st.current_subject }}</span>{% else %}—{% endif %}</dd>
-      <dt>GitHub</dt><dd>{% if st.remote %}<code>{{ st.remote }}</code> <span class="muted">{{ st.remote_subject }}</span>
-        {% if st.pending_commits %}<br><span class="pill pill-info">{{ st.pending_commits }} commit(s) en attente</span>{% endif %}{% else %}—{% endif %}</dd>
-      <dt>Auto</dt><dd>{{ "toutes les 10 min" if st.auto_update is not defined or st.auto_update else "désactivée" }}</dd>
-      <dt>Vérifié</dt><dd>{{ (st.updated_at or "—")[:16]|replace("T", " ") }}</dd>
-    </dl>
-    <div class="actions mt10">
-      <form method="post" action="/system/update">
-        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="check">
-        <button type="submit" class="secondary" {% if busy %}disabled{% endif %}>Vérifier</button>
-      </form>
-      <form method="post" action="/system/update">
-        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="update">
-        <button type="submit" {% if busy %}disabled{% endif %}>Mettre à jour</button>
-      </form>
-    </div>
+  {% if busy %}<p class="hint">Opération en cours, recharge la page dans un instant.</p>{% endif %}
+  <div class="actions">
+    <form method="post" action="/system/update"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="check"><button type="submit" class="secondary small" {% if busy %}disabled{% endif %}>Vérifier</button></form>
+    <form method="post" action="/system/update"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="update"><button type="submit" class="small" {% if busy %}disabled{% endif %}>Mettre à jour</button></form>
+  </div>
   {% endif %}
 </section>
 
-<section class="panel">
-  <div class="panel-head">
+<section class="block">
+  <div class="block-head">
     <h2>Données Scryfall</h2>
-    {% if enrich.tags_running %}<span class="pill pill-info">rafraîchissement…</span>{% endif %}
+    {% if enrich.tags_running %}<span class="pill pill-info">mise à jour des rôles…</span>{% endif %}
   </div>
   <dl class="kv">
-    <dt>Cartes enrichies</dt><dd>{{ enrich.oracle_cards }}{% if enrich.owned_without_scryfall_data %} <span class="pill pill-err">{{ enrich.owned_without_scryfall_data }} sans données</span>{% endif %}</dd>
-    <dt>Tags</dt><dd>{{ enrich.tags_refreshed }}/{{ enrich.tags_total }} ({{ enrich.tag_links }} liens)</dd>
-    <dt>Plus ancien</dt><dd>{{ enrich.tags_oldest_refresh or "jamais" }}</dd>
+    <dt>Cartes enrichies</dt><dd>{{ enrich.oracle_cards }}{% if enrich.owned_without_scryfall_data %} · <span class="down">{{ enrich.owned_without_scryfall_data }} sans données</span>{% endif %}</dd>
+    <dt>Noms français</dt><dd>{{ enrich.french_names }}{% if enrich.french_pending %} · {{ enrich.french_pending }} à chercher{% endif %}</dd>
+    <dt>Rôles</dt><dd>{{ enrich.tags_refreshed }}/{{ enrich.tags_total }} · mis à jour le {{ enrich.tags_oldest_refresh or "—" }}</dd>
+    <dt>Relevés de prix</dt><dd>{{ enrich.price_days }} jour(s){% if enrich.last_price_snapshot %} · dernier le {{ enrich.last_price_snapshot|day }}{% endif %}</dd>
   </dl>
-  <p class="hint">Mots-clés, rang EDHREC, prix, game changers et tags fonctionnels (ramp, removal…), rafraîchis chaque jour pour les cartes et chaque semaine pour les tags.</p>
   <form method="post" action="/system/enrich" class="mt10">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    <button type="submit" class="secondary" {% if enrich.tags_running %}disabled{% endif %}>Tout rafraîchir maintenant</button>
+    <button type="submit" class="secondary small" {% if enrich.tags_running %}disabled{% endif %}>Tout rafraîchir</button>
   </form>
+  <p class="hint">Données des cartes et prix chaque jour, rôles chaque semaine (une dizaine de minutes en arrière-plan).</p>
 </section>
 
 {% if info.log %}
-<section class="panel">
+<section class="block">
   <h2>Journal des mises à jour</h2>
   <pre class="log">{{ info.log | join("\n") }}</pre>
 </section>

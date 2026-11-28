@@ -1,17 +1,17 @@
 {% extends "base.html" %}
 {% block title %}Autoriser l'accès · CardBrain{% endblock %}
 {% block content %}
-<section class="panel narrow">
-  <h2>Autoriser « {{ client.client_name or client.client_id }} » ?</h2>
-  <p>Cette application demande l'accès à ta bibliothèque CardBrain. Ensuite, tu seras renvoyé vers <strong>{{ redirect_host }}</strong>.</p>
+<section class="block narrow">
+  <h1>Autoriser « {{ client.client_name or client.client_id }} » ?</h1>
+  <p class="small">Cette application demande l'accès à ta bibliothèque CardBrain. Tu seras ensuite renvoyé vers <strong>{{ redirect_host }}</strong>.</p>
   <form method="post" action="/oauth/consent">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="request_id" value="{{ request_id }}">
-    <label class="check"><input type="checkbox" checked disabled> {{ scope_labels["cardbrain:read"] }}</label><br>
+    <label class="check small"><input type="checkbox" checked disabled> {{ scope_labels["cardbrain:read"] }}</label><br>
     {% if "cardbrain:write" in scopes %}
-    <label class="check"><input type="checkbox" name="allow_write"> {{ scope_labels["cardbrain:write"] }}</label>
+    <label class="check small"><input type="checkbox" name="allow_write"> {{ scope_labels["cardbrain:write"] }}</label>
     {% endif %}
-    <div class="actions mt10">
+    <div class="actions">
       <button type="submit" name="decision" value="approve">Autoriser</button>
       <button type="submit" name="decision" value="deny" class="secondary">Refuser</button>
     </div>

@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -226,7 +226,35 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
     last_used_at        TEXT,
     revoked             INTEGER NOT NULL DEFAULT 0
 );
+
+-- Daily price snapshot of every owned printing (Scryfall prices: Cardmarket EUR, TCGplayer USD).
+CREATE TABLE IF NOT EXISTS price_history (
+    scryfall_id  TEXT NOT NULL,
+    day          TEXT NOT NULL,
+    eur          REAL,
+    eur_foil     REAL,
+    usd          REAL,
+    usd_foil     REAL,
+    PRIMARY KEY (scryfall_id, day)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS price_history_day ON price_history (day);
+
+-- Daily value of the whole library.
+CREATE TABLE IF NOT EXISTS value_history (
+    day           TEXT PRIMARY KEY,
+    value_eur     REAL NOT NULL,
+    copies        INTEGER NOT NULL,
+    unique_cards  INTEGER NOT NULL
+);
 """
+
+# Columns added after the first release: (table, column, SQL type). Applied with ALTER TABLE.
+MIGRATIONS = [
+    ("oracle_cards", "name_fr", "TEXT"),
+    ("oracle_cards", "type_line_fr", "TEXT"),
+    ("oracle_cards", "text_fr", "TEXT"),
+    ("oracle_cards", "fr_checked_at", "TEXT"),
+]
 
 
 @lru_cache(maxsize=256)
@@ -279,4 +307,8 @@ class Database:
         with self.tx() as conn:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(SCHEMA)
+            for table, column, sql_type in MIGRATIONS:
+                existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+                if column not in existing:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}")
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

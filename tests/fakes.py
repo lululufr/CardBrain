@@ -11,7 +11,7 @@ import httpx
 def sf(name, oid, *, type_line, mana="", cmc=0.0, ci="", text="", kw=(), gc=False, rank=None, eur=None,
        produced=None, power=None, toughness=None, legal="legal"):
     return {
-        "object": "card", "oracle_id": oid, "name": name, "mana_cost": mana, "cmc": cmc, "type_line": type_line,
+        "object": "card", "id": "s-" + oid[2:], "oracle_id": oid, "name": name, "mana_cost": mana, "cmc": cmc, "type_line": type_line,
         "oracle_text": text, "colors": list(ci), "color_identity": list(ci), "keywords": list(kw),
         "legalities": {"commander": legal, "modern": "legal"}, "game_changer": gc, "edhrec_rank": rank,
         "prices": {"eur": str(eur) if eur is not None else None, "usd": None}, "produced_mana": produced,
@@ -41,6 +41,19 @@ CARDS = {c["name"]: c for c in [
 TAGS = {"ramp": ["o-solring"], "mana-rock": ["o-solring"], "removal": ["o-stp"], "creature-removal": ["o-stp"],
         "mass-land-denial": ["o-geddon"], "draw": ["o-jace"], "card-advantage": ["o-iter"]}
 BY_ORACLE = {c["oracle_id"]: c for c in CARDS.values()}
+BY_ID = {c["id"]: c for c in CARDS.values()}
+# Oracle ids Scryfall "does not know" (like some Mythic special printings): only findable by printing id.
+UNKNOWN_ORACLES = {"o-goblin"}
+# Per-printing EUR price overrides, to simulate price moves between two snapshots.
+PRICES: dict[str, float] = {}
+FRENCH = {"o-solring": {"printed_name": "Anneau solaire", "printed_type_line": "Artefact",
+                        "printed_text": "{T} : Ajoutez {C}{C}."}}
+
+
+def with_price(card):
+    if card["id"] in PRICES:
+        return {**card, "prices": {**card["prices"], "eur": str(PRICES[card["id"]])}}
+    return card
 
 
 def combo(cid, names, produces="Infinite mana"):
@@ -57,15 +70,21 @@ def handler(request: httpx.Request) -> httpx.Response:
         if url.path == "/cards/collection":
             data, missing = [], []
             for ident in body["identifiers"]:
-                card = BY_ORACLE.get(ident.get("oracle_id")) or next(
+                oid = ident.get("oracle_id")
+                card = (None if oid in UNKNOWN_ORACLES else BY_ORACLE.get(oid)) or BY_ID.get(ident.get("id")) or next(
                     (c for n, c in CARDS.items() if ident.get("name", "").lower() in (n.lower(),)), None)
-                (data.append(card) if card else missing.append(ident))
+                (data.append(with_price(card)) if card else missing.append(ident))
             return httpx.Response(200, json={"data": data, "not_found": missing})
         if url.path == "/cards/named":
             card = next((c for n, c in CARDS.items() if qs["fuzzy"].lower() in n.lower()), None)
             return httpx.Response(200, json=card) if card else httpx.Response(404, json={"details": "No card"})
         if url.path == "/cards/search":
             q = qs.get("q", "")
+            if q.startswith("oracleid:"):
+                oid = q.split()[0][len("oracleid:"):]
+                if oid not in FRENCH:
+                    return httpx.Response(404, json={"details": "No cards found"})
+                return httpx.Response(200, json={"total_cards": 1, "data": [{**BY_ORACLE[oid], "lang": "fr", **FRENCH[oid]}]})
             if q.startswith("otag:"):
                 tag = q.split()[0][5:]
                 cards = [BY_ORACLE[o] for o in TAGS.get(tag, [])]

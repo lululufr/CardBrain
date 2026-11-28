@@ -47,11 +47,11 @@ SORTS = {
 
 # Column expressions (owned printing first, Scryfall oracle data as fallback).
 NAME = "c.name"
-PRINTED_NAME = "c.printed_name"
+PRINTED_NAME = "COALESCE(o.name_fr, c.printed_name, '')"
 TEXT = "COALESCE(c.oracle_text, o.oracle_text, '')"
-PRINTED_TEXT = "COALESCE(c.printed_text, '')"
+PRINTED_TEXT = "COALESCE(o.text_fr, c.printed_text, '')"
 TYPE = "COALESCE(c.type_line, o.type_line, '')"
-PRINTED_TYPE = "COALESCE(c.printed_type_line, '')"
+PRINTED_TYPE = "COALESCE(o.type_line_fr, c.printed_type_line, '')"
 CMC = "COALESCE(c.cmc, o.cmc)"
 MANA = "COALESCE(c.mana_cost, o.mana_cost, '')"
 LEGAL = "COALESCE(c.legalities, o.legalities, '{}')"
