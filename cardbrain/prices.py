@@ -45,7 +45,7 @@ def value_series(conn: sqlite3.Connection, days: int = 90) -> list[dict[str, Any
 def _owned_prices(conn: sqlite3.Connection, day: str) -> list[sqlite3.Row]:
     return conn.execute(f"""
         SELECT c.scryfall_id, c.oracle_id, c.name, COALESCE(o.name_fr, CASE WHEN c.lang = 'fr' THEN c.printed_name END) AS name_fr,
-               c.set_code, c.collector_number, COALESCE(c.image_url, o.image_url) AS image_url, e.finish,
+               c.set_code, c.collector_number, COALESCE(o.image_fr, c.image_url, o.image_url) AS image_url, e.finish,
                SUM(e.quantity) AS quantity, {UNIT_PRICE_SQL} AS price,
                GROUP_CONCAT(DISTINCT COALESCE(s.name, s.url)) AS sources,
                MAX(s.kind = 'deck') AS in_deck, MAX(s.kind = 'list') AS in_binder
@@ -66,6 +66,13 @@ def _card(r: sqlite3.Row, **extra: Any) -> dict[str, Any]:
         "where": r["sources"], "image_url": r["image_url"], **extra,
     }
     return {k: v for k, v in out.items() if v is not None}
+
+
+def _series_for(conn: sqlite3.Connection, scryfall_id: str, foil: bool, since: str) -> list[float]:
+    col = "COALESCE(eur_foil, eur)" if foil else "COALESCE(eur, eur_foil)"
+    return [r[0] for r in conn.execute(
+        f"SELECT {col} FROM price_history WHERE scryfall_id = ? AND day >= ? AND {col} IS NOT NULL ORDER BY day",
+        (scryfall_id, since))]
 
 
 def movers(conn: sqlite3.Connection, days: int = 7, limit: int = 10, min_price: float = 0.5,
@@ -90,7 +97,9 @@ def movers(conn: sqlite3.Connection, days: int = 7, limit: int = 10, min_price: 
         impact, r, old, new, delta = item
         card = _card(r, old_eur=round(old, 2), new_eur=round(new, 2), change_eur=round(delta, 2),
                      change_pct=round(delta / old * 100, 1) if old else None, impact_eur=round(impact, 2))
-        if not images:
+        if images:
+            card["series"] = _series_for(conn, r["scryfall_id"], bool(card.get("foil")), ref)
+        else:
             card.pop("image_url", None)
         return card
     gainers = sorted((c for c in changes if c[0] > 0), key=lambda c: -c[0])[:limit]
@@ -165,7 +174,37 @@ def report(conn: sqlite3.Connection, days: int = 7, limit: int = 10) -> dict[str
         "movers": movers(conn, days=days, limit=limit),
         "most_valuable": most_valuable(conn, limit=limit),
         "valuable_in_binders": most_valuable(conn, limit=limit, binder_only=True),
+        "value_by_source": value_by_source(conn),
         "value_series": [{"day": s["day"], "value_eur": s["value_eur"]} for s in series[-60:]],
         "note": ("Prix Cardmarket (tendance, EUR) via Scryfall, un relevé par jour. Les variations ne sont "
                  "disponibles qu'à partir du deuxième jour de suivi."),
     }
+
+
+def value_by_source(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    latest = _latest_day(conn) or date.today().isoformat()
+    rows = conn.execute(f"""
+        SELECT s.id, COALESCE(s.name, s.url) AS name, s.kind, SUM(e.quantity) AS copies,
+               ROUND(SUM(e.quantity * COALESCE({UNIT_PRICE_SQL}, 0)), 2) AS value
+        FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id JOIN sources s ON s.id = e.source_id
+        LEFT JOIN price_history ph ON ph.scryfall_id = e.scryfall_id AND ph.day = ?
+        GROUP BY s.id ORDER BY value DESC
+    """, (latest,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def oracle_history(conn: sqlite3.Connection, oracle_id: str) -> list[dict[str, Any]]:
+    """Per owned printing of a card: label + daily EUR series (foil price for foil copies)."""
+    out = []
+    rows = conn.execute(
+        "SELECT DISTINCT c.scryfall_id, c.set_code, c.collector_number, "
+        "MAX(e.finish IN ('foil', 'etched')) AS foil FROM cards c JOIN entries e ON e.scryfall_id = c.scryfall_id "
+        "WHERE c.oracle_id = ? GROUP BY c.scryfall_id", (oracle_id,)).fetchall()
+    for r in rows:
+        col = "COALESCE(eur_foil, eur)" if r["foil"] else "COALESCE(eur, eur_foil)"
+        series = [{"day": p[0], "value": p[1]} for p in conn.execute(
+            f"SELECT day, {col} FROM price_history WHERE scryfall_id = ? AND {col} IS NOT NULL ORDER BY day",
+            (r["scryfall_id"],))]
+        label = f"{(r['set_code'] or '').upper()} {r['collector_number'] or ''}".strip() + (" foil" if r["foil"] else "")
+        out.append({"label": label, "series": series})
+    return out

@@ -232,8 +232,9 @@ class Scryfall:
             faces = [f.get(key) for f in card.get("card_faces") or [] if f.get(key)]
             return " // ".join(faces) if faces else None
 
+        images = best.get("image_uris") or ((best.get("card_faces") or [{}])[0].get("image_uris")) or {}
         return {"name_fr": face(best, "printed_name"), "type_line_fr": face(best, "printed_type_line"),
-                "text_fr": face(best, "printed_text")}
+                "text_fr": face(best, "printed_text"), "image_fr": images.get("normal")}
 
     async def named(self, name: str) -> dict[str, Any] | None:
         try:

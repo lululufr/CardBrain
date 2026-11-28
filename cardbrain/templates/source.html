@@ -19,10 +19,11 @@
     </div>
   </div>
   <div class="actions">
+    <a class="button small" href="/practice/source/{{ src.id }}">S'entraîner</a>
     <a class="button secondary small" href="{{ src.url }}" target="_blank" rel="noreferrer noopener">Ouvrir dans Mythic</a>
     <a class="button secondary small" href="/library?q={{ ('deck:\"' ~ src.name ~ '\"')|urlencode }}">Chercher dedans</a>
     <form method="post" action="/sources/{{ src.id }}/sync"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary small">Synchroniser</button></form>
-    <form method="post" action="/sources/{{ src.id }}/delete"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger small">Retirer</button></form>
+    <form method="post" action="/sources/{{ src.id }}/delete" data-confirm="Retirer ce deck de CardBrain ? (rien n'est supprimé dans Mythic Tools)"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger small">Retirer</button></form>
   </div>
 </section>
 

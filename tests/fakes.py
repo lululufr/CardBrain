@@ -47,7 +47,8 @@ UNKNOWN_ORACLES = {"o-goblin"}
 # Per-printing EUR price overrides, to simulate price moves between two snapshots.
 PRICES: dict[str, float] = {}
 FRENCH = {"o-solring": {"printed_name": "Anneau solaire", "printed_type_line": "Artefact",
-                        "printed_text": "{T} : Ajoutez {C}{C}."}}
+                        "printed_text": "{T} : Ajoutez {C}{C}.",
+                        "image_uris": {"normal": "https://cards.scryfall.io/normal/front/f/r/solring-fr.jpg"}}}
 
 
 def with_price(card):

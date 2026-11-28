@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import secrets
 from html import escape
@@ -16,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
-from . import library, prices, store, updates
+from . import drafts, library, prices, store, updates
 from .config import Settings
 from .db import Database, utcnow
 from .mythic.links import InvalidLinkError, parse_link
@@ -122,9 +123,36 @@ def sparkline(points: list[float], width: int = 300, height: int = 80) -> dict[s
     return {"line": line, "area": f"0,{height} {line} {width},{height}", "viewbox": f"0 0 {width} {height}"}
 
 
+def _group_entries(deck) -> list[tuple[str, list]]:
+    from .library import TYPE_ORDER, type_category
+
+    groups: dict[str, list] = {}
+    for e in deck.playable:
+        key = "Commander" if e.board == "commander" else type_category((e.card or {}).get("type_line"))
+        groups.setdefault(key, []).append(e)
+    order = ["Commander", *TYPE_ORDER, "Other"]
+    return [(k, sorted(groups[k], key=lambda e: ((e.card or {}).get("cmc") or 0, e.name))) for k in order if k in groups]
+
+
+def _json_script(data: Any) -> str:
+    """JSON safe to embed in <script type="application/json"> (no '</script>' breakout)."""
+    return json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
+
+
+def _export_text(deck) -> str:
+    """Plain decklist accepted by Mythic Tools' import (and Moxfield/Archidekt)."""
+    lines = ["Commander"] + [f"{e.quantity} {e.name}" for e in deck.commanders]
+    lines += ["", "Deck"] + [f"{e.quantity} {e.name}" for e in deck.board("main")]
+    for board, title in (("sideboard", "Sideboard"), ("maybeboard", "Maybeboard")):
+        cards = deck.board(board)
+        if cards:
+            lines += ["", title] + [f"{e.quantity} {e.name}" for e in cards]
+    return "\n".join(lines)
+
+
 def _section(path: str) -> str:
     for prefix, name in (("/library", "library"), ("/prices", "prices"), ("/access", "access"), ("/oauth", "access"),
-                         ("/system", "system")):
+                         ("/system", "system"), ("/drafts", "sources"), ("/practice", "sources")):
         if path.startswith(prefix):
             return name
     return "sources"
@@ -214,14 +242,16 @@ def build_admin_app(svc: Services) -> FastAPI:
             sources = library.list_sources(conn)
             stats = library.library_stats(conn)
             runs = [dict(r) for r in conn.execute("SELECT * FROM sync_runs ORDER BY id DESC LIMIT 8")]
+            draft_list = drafts.list_all(conn)
             # One picture per source: the commander for decks, the priciest card for binders.
             images = {r["source_id"]: r["image_url"] for r in conn.execute("""
-                SELECT e.source_id, COALESCE(c.image_url, o.image_url) AS image_url FROM entries e
+                SELECT e.source_id, COALESCE(o.image_fr, c.image_url, o.image_url) AS image_url FROM entries e
                 JOIN cards c ON c.scryfall_id = e.scryfall_id LEFT JOIN oracle_cards o ON o.oracle_id = c.oracle_id
                 WHERE COALESCE(c.image_url, o.image_url) IS NOT NULL
                 GROUP BY e.source_id HAVING MAX((e.board = 'commander') * 100000 + COALESCE(c.price_eur, 0))
             """)}
-        return render(request, "index.html", sources=sources, stats=stats, runs=runs, images=images)
+        return render(request, "index.html", sources=sources, stats=stats, runs=runs, images=images,
+                      drafts=draft_list)
 
     @app.get("/sources/{source_id}", response_class=HTMLResponse)
     async def source_detail(request: Request, source_id: int):
@@ -255,8 +285,102 @@ def build_admin_app(svc: Services) -> FastAPI:
                 result = library.search_library(conn, query=q or None, images=True, limit=limit, offset=page * limit)
         except QueryError as exc:
             error = str(exc)
-        return render(request, "library.html", result=result, q=q, page=page, limit=limit, query_error=error,
+        template = "library_results.html" if request.query_params.get("partial") == "results" else "library.html"
+        return render(request, template, result=result, q=q, page=page, limit=limit, query_error=error,
                       chips=LIBRARY_CHIPS)
+
+    # --- JSON for the dynamic UI ------------------------------------------------------------------
+
+    @app.get("/api/status")
+    def api_status() -> JSONResponse:
+        info = updates.status(settings, log_lines=0)
+        with db.tx() as conn:
+            last = conn.execute("SELECT id, status, finished_at FROM sync_runs ORDER BY id DESC LIMIT 1").fetchone()
+            pending = conn.execute("SELECT COUNT(*) FROM sources WHERE status = 'pending'").fetchone()[0]
+        return JSONResponse({
+            "sync_running": sync.running or pending > 0,
+            "last_run": dict(last) if last else None,
+            "update_state": (info["status"] or {}).get("state"),
+            "update_pending": info["pending_request"],
+            "enrich": svc.enricher.status(),
+        })
+
+    @app.get("/api/prices/value")
+    def api_value(days: int = 365) -> JSONResponse:
+        with db.tx() as conn:
+            series = prices.value_series(conn, days=min(max(days, 1), 3650))
+        return JSONResponse([{"day": s["day"], "value": s["value_eur"]} for s in series])
+
+    @app.get("/api/prices/card/{oracle_id}")
+    def api_card_prices(oracle_id: str) -> JSONResponse:
+        with db.tx() as conn:
+            return JSONResponse(prices.oracle_history(conn, oracle_id))
+
+    # --- drafts and practice ------------------------------------------------------------------------
+
+    @app.get("/drafts/{draft_id}", response_class=HTMLResponse)
+    async def draft_page(request: Request, draft_id: int):
+        with db.tx() as conn:
+            draft = drafts.get(conn, draft_id)
+        if not draft:
+            raise HTTPException(404)
+        deck = await svc.analyzer.from_text(draft["decklist"], commander=draft["commander"])
+        groups = _group_entries(deck)
+        owned = sum(min(e.owned, e.quantity) for e in deck.playable)
+        total = sum(e.quantity for e in deck.playable)
+        return render(request, "draft.html", draft=draft, groups=groups, owned=owned, total=total,
+                      unresolved=deck.unresolved, export=_export_text(deck))
+
+    @app.post("/drafts/{draft_id}/delete", dependencies=[Depends(check_csrf)])
+    def draft_delete(draft_id: int):
+        with db.tx() as conn:
+            drafts.delete(conn, draft_id)
+        return back("/", ok="Brouillon supprimé.")
+
+    @app.get("/practice/{kind}/{ref_id}", response_class=HTMLResponse)
+    async def practice_page(request: Request, kind: str, ref_id: int):
+        if kind == "draft":
+            with db.tx() as conn:
+                draft = drafts.get(conn, ref_id)
+            if not draft:
+                raise HTTPException(404)
+            deck = await svc.analyzer.from_text(draft["decklist"], commander=draft["commander"])
+            title = draft["name"]
+        elif kind == "source":
+            deck = await svc.analyzer.from_source(ref_id)
+            if deck is None:
+                raise HTTPException(404)
+            title = deck.source["name"]
+        else:
+            raise HTTPException(404)
+
+        def card(e):
+            c = e.card or {}
+            return {"name": c.get("name_fr") or e.name, "en": e.name, "img": c.get("image_url"),
+                    "type": (c.get("type_line") or "").split("//")[0], "cmc": c.get("cmc") or 0,
+                    "cost": c.get("mana_cost") or "", "qty": e.quantity}
+        data = {"title": title, "commanders": [card(e) for e in deck.commanders],
+                "library": [card(e) for e in deck.board("main") if e.card]}
+        return render(request, "practice.html", title=title, deck_json=_json_script(data))
+
+    # --- PWA ----------------------------------------------------------------------------------------
+
+    @app.get("/manifest.webmanifest")
+    def manifest() -> JSONResponse:
+        return JSONResponse({
+            "name": "CardBrain", "short_name": "CardBrain", "lang": "fr", "start_url": "/", "scope": "/",
+            "display": "standalone", "background_color": "#121211", "theme_color": "#121211",
+            "icons": [
+                {"src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png"},
+                {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png"},
+                {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+            ],
+        }, media_type="application/manifest+json")
+
+    @app.get("/sw.js")
+    def service_worker() -> Response:
+        body = (HERE / "static" / "sw.js").read_text(encoding="utf-8").replace("__VERSION__", running_version.get("commit") or "dev")
+        return Response(body, media_type="text/javascript", headers={"Service-Worker-Allowed": "/"})
 
     @app.get("/prices", response_class=HTMLResponse)
     def prices_page(request: Request, days: int = 7):
@@ -266,8 +390,8 @@ def build_admin_app(svc: Services) -> FastAPI:
             report["movers"] = prices.movers(conn, days=days, limit=12, images=True)
             report["most_valuable"] = prices.most_valuable(conn, limit=12, images=True)
             report["valuable_in_binders"] = prices.most_valuable(conn, limit=12, binder_only=True, images=True)
-        spark = sparkline([p["value_eur"] for p in report["value_series"]])
-        return render(request, "prices.html", report=report, days=days, spark=spark)
+            series = [{"day": s["day"], "value": s["value_eur"]} for s in prices.value_series(conn, days=3650)]
+        return render(request, "prices.html", report=report, days=days, value_series_json=_json_script(series))
 
     @app.get("/access", response_class=HTMLResponse)
     def access_page(request: Request, new_token_value: str | None = None):

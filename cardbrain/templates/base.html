@@ -9,9 +9,11 @@
   <title>{% block title %}CardBrain{% endblock %}</title>
   <link rel="stylesheet" href="/static/style.css">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="/static/icon.svg">
+  <link rel="apple-touch-icon" href="/static/icon-192.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <script src="/static/app.js" defer></script>
 </head>
-<body>
+<body data-sync="{{ 1 if sync_running else '' }}">
   <header class="topbar">
     <a class="brand" href="/">Card<span>Brain</span></a>
     <span class="spacer"></span>

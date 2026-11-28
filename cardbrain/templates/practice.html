@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Entraînement · {{ title }} · CardBrain{% endblock %}
+{% block content %}
+<script type="application/json" id="deck-data">{{ deck_json|safe }}</script>
+<section id="practice">
+  <div class="block-head">
+    <h1>{{ title }}</h1>
+    <button type="button" id="pt-new" class="secondary small">Nouvelle partie</button>
+  </div>
+  <div class="pt-bar">
+    <div class="pt-stat"><span>Tour</span><b id="pt-turn">0</b></div>
+    <div class="pt-stat"><span>Vie</span><b id="pt-life">40</b>
+      <span class="pt-life"><button type="button" id="pt-life-down" class="secondary small" aria-label="Perdre 1 point de vie">−</button><button type="button" id="pt-life-up" class="secondary small" aria-label="Gagner 1 point de vie">+</button></span></div>
+    <div class="pt-stat"><span>Mana</span><b id="pt-mana">0</b></div>
+    <div class="pt-stat"><span>Bibliothèque</span><b id="pt-lib">0</b></div>
+  </div>
+  <div class="actions">
+    <button type="button" id="pt-next" class="small">Tour suivant</button>
+    <button type="button" id="pt-draw" class="secondary small">Piocher</button>
+    <button type="button" id="pt-mull" class="secondary small">Mulligan</button>
+    <button type="button" id="pt-scry" class="secondary small">Regard 1</button>
+  </div>
+  <p id="pt-hint" class="hint"></p>
+
+  <h2 class="section-title">Zone de commandement</h2>
+  <div class="zone" id="pt-command"></div>
+  <h2 class="section-title">Main</h2>
+  <div class="zone hand" id="pt-hand"></div>
+  <h2 class="section-title">Champ de bataille</h2>
+  <div class="zone battlefield" id="pt-battlefield"></div>
+  <details class="help">
+    <summary>Cimetière (<span id="pt-graveyard-n">0</span>) et exil (<span id="pt-exile-n">0</span>)</summary>
+    <div class="zone" id="pt-graveyard"></div>
+    <div class="zone" id="pt-exile"></div>
+  </details>
+  <details class="help">
+    <summary>Journal</summary>
+    <ol id="pt-log" class="small"></ol>
+  </details>
+  <p class="hint">Touche une carte pour la jouer, l'engager, la défausser… Premier mulligan gratuit (règle Commander), puis mulligan de Londres.</p>
+</section>
+{% endblock %}

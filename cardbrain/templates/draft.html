@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}{{ draft.name }} · CardBrain{% endblock %}
+{% block content %}
+<section class="block">
+  <h1>{{ draft.name }}</h1>
+  <div class="meta">
+    {% if draft.commander %}<span>{{ draft.commander }}</span>{% endif %}
+    <span>{{ total }} cartes</span>
+    <span class="{{ 'up' if owned == total else '' }}">{{ owned }}/{{ total }} possédées</span>
+    <span>modifié le {{ draft.updated_at|dt }}</span>
+  </div>
+  {% if draft.notes %}<p class="oracle small mt10">{{ draft.notes }}</p>{% endif %}
+  {% if unresolved %}<p class="small down">Cartes non reconnues : {{ unresolved|join(", ") }}</p>{% endif %}
+  <div class="actions">
+    <a class="button small" href="/practice/draft/{{ draft.id }}">S'entraîner</a>
+    <button type="button" class="secondary small" data-copy="#export">Copier pour Mythic Tools</button>
+    <form method="post" action="/drafts/{{ draft.id }}/delete" data-confirm="Supprimer ce brouillon ?"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger small">Supprimer</button></form>
+  </div>
+  <p class="hint">Dans Mythic Tools : nouveau deck → Importer → colle la liste.</p>
+</section>
+
+<div class="rows">
+  {% for group, entries in groups %}
+  <div class="group-title">{{ "Commandant" if group == "Commander" else group|type_fr }} · {{ entries|sum(attribute="quantity") }}</div>
+  {% for e in entries %}
+  {% set c = e.card or {} %}
+  <a class="row compact" {% if c.image_url %}href="{{ c.image_url }}" target="_blank" rel="noreferrer noopener"{% endif %}>
+    {% if c.image_url %}<img class="thumb" src="{{ c.image_url|thumb }}" alt="" loading="lazy">{% else %}<span class="thumb"></span>{% endif %}
+    <span class="minw0">
+      <span class="name">{% if e.quantity > 1 %}<span class="qty">{{ e.quantity }}×</span> {% endif %}{{ c.name_fr or e.name }}</span>
+      <span class="sub">{% if e.owned >= e.quantity %}possédée{% elif e.owned %}{{ e.owned }}/{{ e.quantity }} possédée(s){% else %}<span class="down">à acheter{% if c.price_eur %} · {{ c.price_eur|eur }}{% endif %}</span>{% endif %}</span>
+    </span>
+    <span class="right">{{ c.mana_cost|mana }}</span>
+  </a>
+  {% endfor %}
+  {% endfor %}
+</div>
+
+<pre id="export" class="mt10 small">{{ export }}</pre>
+{% endblock %}

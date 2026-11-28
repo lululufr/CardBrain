@@ -153,7 +153,7 @@ def search_library(
                    MAX({_num_expr('COALESCE(c.power, o.power)')}) AS power_num,
                    MAX({_num_expr('COALESCE(c.toughness, o.toughness)')}) AS toughness_num,
                    SUM(e.quantity) AS quantity, MAX(c.oracle_id) AS oracle_id,
-                   MAX(COALESCE(c.image_url, o.image_url)) AS image_url,
+                   MAX(COALESCE(o.image_fr, c.image_url, o.image_url)) AS image_url,
                    MAX(COALESCE(o.name_fr, CASE WHEN c.lang = 'fr' THEN c.printed_name END)) AS name_fr,
                    MAX(COALESCE(o.type_line_fr, CASE WHEN c.lang = 'fr' THEN c.printed_type_line END)) AS type_line_fr,
                    MAX(COALESCE(o.text_fr, CASE WHEN c.lang = 'fr' THEN c.printed_text END)) AS text_fr,
@@ -199,6 +199,7 @@ def search_library(
             "locations": locations,
             "image_url": r["image_url"] if images else None,
             "type_line_fr": r["type_line_fr"] if images else None,
+            "oracle_id": r["oracle_id"] if images else None,
             "text_fr": r["text_fr"] if images else None,
         }))
     return {"total": total, "offset": offset, "returned": len(cards), "cards": cards}
@@ -321,7 +322,7 @@ def get_source_contents(conn: sqlite3.Connection, ref: str | int, images: bool =
         """SELECT e.board, e.quantity, e.finish, c.name, c.mana_cost, c.cmc, c.type_line,
                   COALESCE(o.name_fr, CASE WHEN c.lang = 'fr' THEN c.printed_name END) AS name_fr,
                   c.color_identity, c.set_code, c.collector_number, c.price_eur,
-                  COALESCE(c.image_url, o.image_url) AS image_url
+                  COALESCE(o.image_fr, c.image_url, o.image_url) AS image_url
            FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id
            LEFT JOIN oracle_cards o ON o.oracle_id = c.oracle_id
            WHERE e.source_id = ? ORDER BY c.cmc, c.name""",

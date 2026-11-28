@@ -14,7 +14,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from . import library, prices
+from . import deckservices, drafts, library, prices
 from .analysis import ownership, tags_by_oracle
 from .external.http import ExternalError
 from .external.scryfall import TAGS, upsert_oracle_cards
@@ -47,6 +47,12 @@ Building a deck:
 4. analyze_deck on your final list: legality, curve, roles vs. typical Commander ranges, mana sources,
    official bracket estimate (game changers, MLD, extra turns, 2-card combos), combos, price of missing cards.
 Prefer cards the user owns; when suggesting purchases, give prices.
+
+More deck services: simulate_deck (goldfish odds + mana base advice), sample_hands (coach mulligans and
+first turns), compare_with_edhrec, suggest_upgrades (owned swaps first, then purchases within a budget),
+suggest_commanders (which commanders the collection already supports best).
+Always save_draft the decks you build: the user sees them in the CardBrain app, can practice with them in the
+built-in playtester and copy them into Mythic Tools (CardBrain cannot write to Mythic Tools yet).
 
 Prices: price_report gives the library value over time, gainers/losers and valuable cards sitting in binders
 (daily Cardmarket snapshots, history starts when tracking began); price_history gives one card's curve.
@@ -213,12 +219,20 @@ def build_public_app(svc: Services) -> Starlette:
 
     # --- deck analysis -------------------------------------------------------------------------------
 
-    async def load_deck(deck: str | None, decklist: str | None, commander: str | None, fmt: str):
+    async def load_deck(deck: str | None, decklist: str | None, commander: str | None, fmt: str,
+                        draft_id: int | None = None):
+        if draft_id is not None:
+            draft = await q(drafts.get, draft_id)
+            if not draft:
+                return None
+            return await svc.analyzer.from_text(draft["decklist"], commander=commander or draft["commander"], fmt=fmt)
         if decklist:
             return await svc.analyzer.from_text(decklist, commander=commander, fmt=fmt)
         if deck:
             return await svc.analyzer.from_source(deck)
         return None
+
+    DECK_HELP = "Indique `deck` (deck synchronisé), `draft_id` (brouillon) ou `decklist` (+ `commander`)."
 
     @server.tool(annotations=READ_ONLY_EXTERNAL)
     async def analyze_deck(
@@ -227,16 +241,19 @@ def build_public_app(svc: Services) -> Starlette:
         commander: Annotated[str | None, Field(description="Commander name for a decklist ('A + B' for partners)")] = None,
         format: Annotated[str, Field(description="commander (default), brawl, duel, oathbreaker, modern…")] = "commander",
         include_combos: Annotated[bool, Field(description="Query Commander Spellbook for combos (slower)")] = True,
+        draft_id: Annotated[int | None, Field(description="Or a saved draft id (see list_drafts)")] = None,
     ) -> dict[str, Any]:
         """Complete analysis of a deck: legality issues, card types, mana curve and average MV, color pips vs.
         mana sources, functional roles (ramp, draw, removal, wipes, tutors…) against typical Commander ranges,
         official Commander bracket estimate with reasons (game changers, mass land denial, extra turns, 2-card
         combos via Commander Spellbook), combos present / one card away, deck value, owned vs. missing cards
         with prices, and cards that are currently in other decks."""
-        loaded = await load_deck(deck, decklist, commander, format)
+        loaded = await load_deck(deck, decklist, commander, format, draft_id)
         if loaded is None:
-            return {"error": "Indique `deck` (deck synchronisé) ou `decklist` (texte)."}
-        return await svc.analyzer.analyze(loaded, combos=include_combos)
+            return {"error": DECK_HELP}
+        result = await svc.analyzer.analyze(loaded, combos=include_combos)
+        result["mana_base"] = deckservices.mana_advice(loaded, svc.decks.tags_for(loaded))
+        return result
 
     @server.tool(annotations=READ_ONLY_EXTERNAL)
     async def find_combos(
@@ -270,6 +287,127 @@ def build_public_app(svc: Services) -> Starlette:
             return {"error": "Indique `deck`, `decklist`, ou `commander` avec use_library=true."}
         return await svc.analyzer.combos([e.name for e in loaded.commanders],
                                          [e.name for e in loaded.board("main") if e.card], limit=limit)
+
+    @server.tool(annotations=READ_ONLY)
+    async def simulate_deck(
+        deck: Annotated[str | None, Field(description="A synced deck")] = None,
+        draft_id: Annotated[int | None, Field(description="Or a saved draft")] = None,
+        decklist: Annotated[str | None, Field(description="Or a decklist text")] = None,
+        commander: Annotated[str | None, Field(description="Commander for a decklist")] = None,
+        iterations: Annotated[int, Field(ge=500, le=50000)] = 10000,
+        on_the_play: bool = True,
+    ) -> dict[str, Any]:
+        """Monte Carlo goldfish of the deck: lands in opening hands, mulligan rate, ramp in the opening hand,
+        chance to hit every land drop, average mana by turn, and when the commander comes down. Plus mana base
+        advice (recommended land count and colored sources, Karsten-style). Use it to tune lands and ramp."""
+        loaded = await load_deck(deck, decklist, commander, "commander", draft_id)
+        if loaded is None:
+            return {"error": DECK_HELP}
+        tags = svc.decks.tags_for(loaded)
+        sim = await asyncio.to_thread(deckservices.simulate, loaded, tags, iterations=iterations, on_play=on_the_play)
+        return {"simulation": sim, "mana_base": deckservices.mana_advice(loaded, tags)}
+
+    @server.tool(annotations=READ_ONLY)
+    async def sample_hands(
+        deck: Annotated[str | None, Field(description="A synced deck")] = None,
+        draft_id: Annotated[int | None, Field(description="Or a saved draft")] = None,
+        decklist: Annotated[str | None, Field(description="Or a decklist text")] = None,
+        commander: Annotated[str | None, Field(description="Commander for a decklist")] = None,
+        hands: Annotated[int, Field(ge=1, le=10)] = 3,
+        next_draws: Annotated[int, Field(ge=0, le=10)] = 3,
+        seed: Annotated[int | None, Field(description="Same seed = same hands (to discuss them again)")] = None,
+    ) -> dict[str, Any]:
+        """Deal random opening hands (7 cards) plus the next draws, with French names, costs and roles. Use it to
+        coach the user: keep or mulligan, what to play on turns 1-3, how the deck wants to start."""
+        loaded = await load_deck(deck, decklist, commander, "commander", draft_id)
+        if loaded is None:
+            return {"error": DECK_HELP}
+        tags = svc.decks.tags_for(loaded)
+        return deckservices.sample_hands(loaded, tags, hands=hands, next_draws=next_draws, seed=seed)
+
+    @server.tool(annotations=READ_ONLY_EXTERNAL)
+    async def compare_with_edhrec(
+        deck: Annotated[str | None, Field(description="A synced deck")] = None,
+        draft_id: Annotated[int | None, Field(description="Or a saved draft")] = None,
+        decklist: Annotated[str | None, Field(description="Or a decklist text")] = None,
+        commander: Annotated[str | None, Field(description="Commander for a decklist")] = None,
+        theme: Annotated[str | None, Field(description="EDHREC theme slug to compare against")] = None,
+    ) -> dict[str, Any]:
+        """Compare a deck with EDHREC data for its commander: overlap with the average deck, high-synergy cards
+        missing from the deck split into owned (free upgrades) and to buy (with price), and the deck's unusual
+        picks (cards EDHREC never suggests: personal choices or cut candidates)."""
+        loaded = await load_deck(deck, decklist, commander, "commander", draft_id)
+        if loaded is None:
+            return {"error": DECK_HELP}
+        try:
+            return await svc.decks.compare_with_edhrec(loaded, theme=theme)
+        except ExternalError as exc:
+            return _err(exc)
+
+    @server.tool(annotations=READ_ONLY_EXTERNAL)
+    async def suggest_upgrades(
+        deck: Annotated[str | None, Field(description="A synced deck")] = None,
+        draft_id: Annotated[int | None, Field(description="Or a saved draft")] = None,
+        decklist: Annotated[str | None, Field(description="Or a decklist text")] = None,
+        commander: Annotated[str | None, Field(description="Commander for a decklist")] = None,
+        budget_eur: Annotated[float, Field(ge=0, le=5000)] = 20.0,
+        max_changes: Annotated[int, Field(ge=1, le=40)] = 10,
+        theme: Annotated[str | None, Field(description="EDHREC theme slug")] = None,
+    ) -> dict[str, Any]:
+        """Upgrade plan: free swaps from the user's collection first, then the best synergy-per-euro purchases
+        within the budget, and matching cut candidates."""
+        loaded = await load_deck(deck, decklist, commander, "commander", draft_id)
+        if loaded is None:
+            return {"error": DECK_HELP}
+        try:
+            return await svc.decks.suggest_upgrades(loaded, budget_eur=budget_eur, max_changes=max_changes,
+                                                    theme=theme)
+        except ExternalError as exc:
+            return _err(exc)
+
+    @server.tool(annotations=READ_ONLY_EXTERNAL)
+    async def suggest_commanders(
+        color_identity: Annotated[str | None, Field(description="Restrict to commanders within these colors, e.g. 'UR'")] = None,
+        limit: Annotated[int, Field(ge=1, le=40)] = 15,
+        scan: Annotated[int, Field(ge=5, le=80, description="How many owned commanders to check (EDHREC, cached 24 h)")] = 40,
+    ) -> dict[str, Any]:
+        """Which commanders the user already owns are the most buildable from their collection: share of the
+        EDHREC average deck they own. Great starting point for 'build me a new deck with what I have'."""
+        return await svc.decks.suggest_commanders(color_identity=color_identity, limit=limit, scan=scan)
+
+    # --- drafts --------------------------------------------------------------------------------------
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=False, openWorldHint=False))
+    async def save_draft(
+        name: Annotated[str, Field(description="Deck name")],
+        decklist: Annotated[str, Field(description="Full decklist, one '1 Card Name' per line, with a 'Commander' section")],
+        commander: Annotated[str | None, Field(description="Commander name(s), 'A + B' for partners")] = None,
+        notes: Annotated[str | None, Field(description="Game plan, key cards, mulligan advice, purchases (in French)")] = None,
+        draft_id: Annotated[int | None, Field(description="Update this draft instead of creating one (old version kept)")] = None,
+    ) -> dict[str, Any]:
+        """Save a deck you built for the user as a CardBrain draft (shown in the web app with a copy button to
+        import it in Mythic Tools, and playable in the practice mode). Save every deck you propose."""
+        try:
+            return await q(drafts.save, name=name, decklist=decklist, commander=commander, notes=notes,
+                           draft_id=draft_id)
+        except ValueError as exc:
+            return _err(exc)
+
+    @server.tool(annotations=READ_ONLY)
+    async def list_drafts() -> dict[str, Any]:
+        """Decks you saved for the user (id, name, commander, size, last update)."""
+        return {"drafts": await q(drafts.list_all)}
+
+    @server.tool(annotations=READ_ONLY)
+    async def get_draft(draft_id: int) -> dict[str, Any]:
+        """Full decklist and notes of a saved draft."""
+        result = await q(drafts.get, draft_id)
+        return result or {"found": False}
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False))
+    async def delete_draft(draft_id: int) -> dict[str, Any]:
+        """Delete a saved draft (only when the user asks)."""
+        return {"deleted": await q(drafts.delete, draft_id)}
 
     # --- outside the collection ----------------------------------------------------------------------
 

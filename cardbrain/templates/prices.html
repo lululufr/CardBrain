@@ -1,13 +1,14 @@
 {% extends "base.html" %}
 {% block title %}Prix · CardBrain{% endblock %}
-{% macro price_row(c, value, extra="") %}
+{% macro spark(values) %}{% if values and values|length > 1 %}{% set lo = values|min %}{% set hi = values|max %}{% set span = (hi - lo) or 1 %}<svg class="mini" viewBox="0 0 60 20" preserveAspectRatio="none" aria-hidden="true"><polyline points="{% for v in values %}{{ (loop.index0 / (values|length - 1) * 60)|round(1) }},{{ (18 - (v - lo) / span * 16)|round(1) }} {% endfor %}"></polyline></svg>{% endif %}{% endmacro %}
+{% macro price_row(c, value, extra="", values=None) %}
 <a class="row" {% if c.image_url %}href="{{ c.image_url }}" target="_blank" rel="noreferrer noopener"{% endif %}>
   {% if c.image_url %}<img class="thumb" src="{{ c.image_url|thumb }}" alt="" loading="lazy">{% else %}<span class="thumb"></span>{% endif %}
   <span class="minw0">
     <span class="name">{{ c.name_fr or c.name }}{% if c.foil %} <span class="pill">foil</span>{% endif %}</span>
     <span class="sub">{% if c.quantity > 1 %}×{{ c.quantity }} · {% endif %}{{ c.where }}</span>
   </span>
-  <span class="right">{{ value }}{% if extra %}<span class="sub">{{ extra }}</span>{% endif %}</span>
+  <span class="right">{{ spark(values) }}{{ value }}{% if extra %}<span class="sub">{{ extra }}</span>{% endif %}</span>
 </a>
 {% endmacro %}
 {% block content %}
@@ -26,16 +27,28 @@
 </section>
 
 <section class="block">
-  <h2>Évolution de la valeur</h2>
-  {% if spark %}
-  <svg class="spark" viewBox="{{ spark.viewbox }}" preserveAspectRatio="none" role="img" aria-label="Évolution de la valeur de la collection">
-    <polygon points="{{ spark.area }}"></polygon>
-    <polyline points="{{ spark.line }}"></polyline>
-  </svg>
-  <p class="hint">{{ report.value_series[0].day|day }} → {{ report.value_series[-1].day|day }}</p>
-  {% else %}
-  <p class="muted small mt0">La courbe apparaîtra après deux jours de relevés. Un relevé est fait chaque jour à la synchronisation.</p>
-  {% endif %}
+  <div class="block-head">
+    <h2>Valeur de la collection</h2>
+    <div class="tabs">
+      {% for d, label in [(30, "30 j"), (90, "90 j"), (365, "1 an"), (0, "Tout")] %}
+      <button type="button" class="chip" data-period="{{ d }}">{{ label }}</button>
+      {% endfor %}
+    </div>
+  </div>
+  <script type="application/json" id="value-series">{{ value_series_json|safe }}</script>
+  <div class="chart-box" data-chart="value-series" data-days="90" aria-label="Valeur de la collection"></div>
+</section>
+
+<section class="block">
+  <h2>Valeur par deck et classeur</h2>
+  {% set top = (report.value_by_source|map(attribute="value")|max) if report.value_by_source else 1 %}
+  {% for s in report.value_by_source %}
+  <div class="bar-row">
+    <span class="bar-label">{{ s.name }}<span class="muted small"> · {{ s.copies }} cartes</span></span>
+    <span class="bar-value">{{ s.value|eur }}</span>
+    <span class="bar-track"><span class="bar-fill" data-w="{{ (s.value / top) if top else 0 }}"></span></span>
+  </div>
+  {% endfor %}
 </section>
 
 <div class="block-head section-title">
@@ -49,10 +62,10 @@
 {% if m.available %}
 <p class="hint mt0">Du {{ m["from"]|day }} au {{ m.to|day }} · effet net {{ m.net_change_eur|eur(true) }}</p>
 <h2 class="section-title up">En hausse</h2>
-{% if m.gainers %}<div class="rows">{% for c in m.gainers %}{{ price_row(c, c.new_eur|eur, "+" ~ c.change_pct ~ " %") }}{% endfor %}</div>
+{% if m.gainers %}<div class="rows">{% for c in m.gainers %}{{ price_row(c, c.new_eur|eur, "+" ~ c.change_pct ~ " %", c.series) }}{% endfor %}</div>
 {% else %}<p class="muted small">Aucune hausse notable.</p>{% endif %}
 <h2 class="section-title down">En baisse</h2>
-{% if m.losers %}<div class="rows">{% for c in m.losers %}{{ price_row(c, c.new_eur|eur, c.change_pct ~ " %") }}{% endfor %}</div>
+{% if m.losers %}<div class="rows">{% for c in m.losers %}{{ price_row(c, c.new_eur|eur, c.change_pct ~ " %", c.series) }}{% endfor %}</div>
 {% else %}<p class="muted small">Aucune baisse notable.</p>{% endif %}
 {% else %}
 <p class="muted small">{{ m.message }}</p>

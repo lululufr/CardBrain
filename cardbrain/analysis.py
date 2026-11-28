@@ -114,7 +114,8 @@ SELECT COALESCE(o.oracle_id, c.oracle_id) AS oracle_id, COALESCE(o.name, c.name)
        COALESCE(o.colors, c.colors) AS colors, COALESCE(o.color_identity, c.color_identity) AS color_identity,
        COALESCE(o.legalities, c.legalities) AS legalities, COALESCE(o.game_changer, c.game_changer) AS game_changer,
        COALESCE(o.produced_mana, c.produced_mana) AS produced_mana, o.edhrec_rank, o.keywords,
-       COALESCE(o.price_eur, c.price_eur) AS price_eur
+       COALESCE(o.price_eur, c.price_eur) AS price_eur, o.name_fr AS name_fr,
+       COALESCE(o.image_fr, c.image_url, o.image_url) AS image_url
 """
 
 

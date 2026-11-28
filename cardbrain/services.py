@@ -9,6 +9,7 @@ import httpx
 from .analysis import DeckAnalyzer
 from .config import Settings
 from .db import Database
+from .deckservices import DeckServices
 from .enrich import Enricher
 from .external.edhrec import Edhrec
 from .external.http import HttpClient
@@ -28,6 +29,7 @@ class Services:
     edhrec: Edhrec
     enricher: Enricher
     analyzer: DeckAnalyzer
+    decks: DeckServices
     sync: SyncService
     provider: CardBrainOAuthProvider
 
@@ -41,15 +43,18 @@ def build_services(settings: Settings, db: Database, fetcher: Fetcher,
     scryfall = Scryfall(http)
     spellbook = Spellbook(http)
     enricher = Enricher(db, scryfall)
+    edhrec = Edhrec(http)
+    analyzer = DeckAnalyzer(db, scryfall, spellbook)
     return Services(
         settings=settings,
         db=db,
         http=http,
         scryfall=scryfall,
         spellbook=spellbook,
-        edhrec=Edhrec(http),
+        edhrec=edhrec,
         enricher=enricher,
-        analyzer=DeckAnalyzer(db, scryfall, spellbook),
+        analyzer=analyzer,
+        decks=DeckServices(db, analyzer, edhrec, scryfall),
         sync=SyncService(db, fetcher, enricher),
         provider=CardBrainOAuthProvider(db, settings),
     )

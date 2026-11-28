@@ -106,9 +106,10 @@ class Enricher:
                     # Keep the owned French printed name if Scryfall has none.
                     conn.execute(
                         "UPDATE oracle_cards SET name_fr = COALESCE(?, name_fr), type_line_fr = COALESCE(?, type_line_fr), "
-                        "text_fr = COALESCE(?, text_fr), fr_checked_at = ? WHERE oracle_id = ?",
+                        "text_fr = COALESCE(?, text_fr), image_fr = COALESCE(?, image_fr), fr_checked_at = ? "
+                        "WHERE oracle_id = ?",
                         ((fr or {}).get("name_fr"), (fr or {}).get("type_line_fr"), (fr or {}).get("text_fr"),
-                         utcnow(), oid),
+                         (fr or {}).get("image_fr"), utcnow(), oid),
                     )
                 done += 1
             if done:

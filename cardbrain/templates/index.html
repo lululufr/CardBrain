@@ -46,6 +46,21 @@
 <p class="muted">Aucune source pour l'instant : colle un lien de deck ou de classeur ci-dessus.</p>
 {% endif %}
 
+{% if drafts %}
+<h2 class="section-title">Decks préparés par Claude</h2>
+<div class="rows">
+  {% for d in drafts %}
+  <a class="row no-thumb" href="/drafts/{{ d.id }}">
+    <span class="minw0">
+      <span class="name">{{ d.name }}</span>
+      <span class="sub">{{ d.commander or "Sans commandant" }} · {{ d.card_count }} cartes · {{ d.updated_at|dt }}</span>
+    </span>
+    <span class="right"><span class="pill pill-accent">brouillon</span></span>
+  </a>
+  {% endfor %}
+</div>
+{% endif %}
+
 <h2 class="section-title">Synchronisations</h2>
 {% if runs %}
 <div class="rows">

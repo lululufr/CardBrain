@@ -4,7 +4,7 @@
 <section class="block">
   <form method="get" action="/library" class="field-row">
     <input type="search" name="q" value="{{ q }}" autocomplete="off" autocapitalize="off" spellcheck="false"
-           enterkeyhint="search" placeholder="Nom, ou ex. otag:removal id<=ur">
+           enterkeyhint="search" placeholder="Nom, ou ex. otag:removal id<=ur" data-live>
     <button type="submit">Chercher</button>
   </form>
   <div class="chips">
@@ -29,47 +29,5 @@
   </details>
 </section>
 
-{% if query_error %}<div class="flash flash-err">{{ query_error }}</div>{% endif %}
-
-<p class="muted small">{{ result.total }} carte{{ "s" if result.total != 1 }}</p>
-{% if result.cards %}
-<div class="rows">
-  {% for c in result.cards %}
-  <details class="card">
-    <summary class="row">
-      {% if c.image_url %}<img class="thumb" src="{{ c.image_url|thumb }}" alt="" loading="lazy">{% else %}<span class="thumb"></span>{% endif %}
-      <span class="minw0">
-        <span class="name">{{ c.name_fr or c.name }}</span>
-        <span class="sub">{% if c.quantity > 1 %}×{{ c.quantity }} · {% endif %}{{ c.type_line_fr or c.type_line }}</span>
-      </span>
-      <span class="right">{{ c.mana_cost|mana }}</span>
-    </summary>
-    <div class="card-body">
-      {% if c.image_url %}<img class="card-img" src="{{ c.image_url }}" alt="{{ c.name }}" loading="lazy">{% endif %}
-      <div class="minw0">
-        {% if c.name_fr %}<p class="muted small mt0">{{ c.name }}</p>{% endif %}
-        <p class="oracle">{{ c.text_fr or c.oracle_text or "" }}</p>
-        <dl class="kv">
-          <dt>Identité</dt><dd>{{ c.color_identity|identity }}</dd>
-          {% if c.power is defined and c.power is not none %}<dt>F/E</dt><dd>{{ c.power }}/{{ c.toughness }}</dd>{% endif %}
-          {% if c.price_eur %}<dt>Prix</dt><dd>{{ c.price_eur|eur }}</dd>{% endif %}
-          {% if c.edhrec_rank %}<dt>EDHREC</dt><dd>n° {{ c.edhrec_rank }}</dd>{% endif %}
-          <dt>Où</dt><dd>{% for l in c.locations %}{{ l.quantity }}× {{ l.source }}{% if l.board and l.board != "binder" %} <span class="muted">({{ fr.board.get(l.board, l.board)|lower }})</span>{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>
-        </dl>
-        {% if c.tags or c.game_changer %}
-        <div class="tags">
-          {% if c.game_changer %}<span class="pill pill-err">game changer</span>{% endif %}
-          {% for t in c.tags or [] %}<a class="pill pill-accent" href="/library?q={{ ('otag:' ~ t)|urlencode }}">{{ t|tag_fr }}</a>{% endfor %}
-        </div>
-        {% endif %}
-      </div>
-    </div>
-  </details>
-  {% endfor %}
-</div>
-{% endif %}
-<div class="pager">
-  {% if page > 0 %}<a class="button secondary small" href="?q={{ q|urlencode }}&page={{ page - 1 }}">← Précédent</a>{% else %}<span></span>{% endif %}
-  {% if (page + 1) * limit < result.total %}<a class="button secondary small" href="?q={{ q|urlencode }}&page={{ page + 1 }}">Suivant →</a>{% endif %}
-</div>
+<div id="results">{% include "library_results.html" %}</div>
 {% endblock %}

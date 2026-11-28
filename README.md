@@ -31,6 +31,12 @@ Pont auto-hébergé entre **Mythic Tools** (tes decks et classeurs Magic) et **C
 | `scryfall_search` | Recherche dans **toutes** les cartes Magic (syntaxe Scryfall complète), avec ce que tu possèdes déjà |
 | `edhrec_commander` | Thèmes, commandants similaires et cartes recommandées (synergie, taux d'inclusion) pour un commandant, marquées possédées ou non |
 | `edhrec_average_deck` | Deck moyen EDHREC d'un commandant et la part que tu possèdes déjà |
+| `simulate_deck` | Simulation (goldfish) : mulligans, terrains à chaque tour, ramp en main de départ, tour où le commandant arrive, plus conseils de base de mana (nombre de terrains, sources par couleur façon Karsten) |
+| `sample_hands` | Mains de départ et pioches suivantes, pour te coacher sur les mulligans et les premiers tours |
+| `compare_with_edhrec` | Recouvrement avec le deck moyen, cartes à forte synergie manquantes (possédées ou à acheter, avec prix), choix atypiques |
+| `suggest_upgrades` | Plan d'amélioration : d'abord tes cartes, puis les meilleurs achats synergie/prix dans un budget, avec les coupes |
+| `suggest_commanders` | Les commandants que tu possèdes et que ta collection permet le mieux de construire |
+| `save_draft` / `list_drafts` / `get_draft` / `delete_draft` | Les decks que Claude te construit, conservés (avec versions) dans CardBrain |
 | `price_report` | Valeur de la collection dans le temps, plus fortes hausses / baisses (pondérées par tes quantités, foil compris), cartes les plus chères, valeur qui dort dans les classeurs |
 | `price_history` | Historique quotidien du prix de chaque impression possédée d'une carte |
 | `trigger_sync` | Relance une synchronisation |
@@ -59,6 +65,19 @@ sac-outlet, blink, clone, copy, anthem, lord, gives-haste, untapper, discard, mi
 fog, extra-turn, mass-land-denial, alternate-win-condition.
 
 La même recherche est disponible dans l'onglet **Cartes** de l'interface.
+
+### Brouillons et entraînement
+
+Chaque deck que Claude construit est enregistré comme **brouillon** : tu le retrouves dans l'onglet Decks avec
+les cartes possédées / à acheter, un bouton **Copier pour Mythic Tools** (import par collage) et un bouton
+**S'entraîner**. Le mode entraînement (pour les brouillons comme pour tes decks synchronisés) est un goldfish :
+main de départ, mulligan (le premier gratuit), pioche, tours, jouer / engager / défausser, points de vie.
+
+### Application mobile
+
+L'interface s'installe sur l'écran d'accueil du téléphone (« Ajouter à l'écran d'accueil ») et fonctionne comme
+une application : navigation sans rechargement, recherche instantanée, chargement continu des résultats,
+mise à jour automatique pendant les synchronisations, graphiques de prix interactifs.
 
 ### Suivi des prix
 

@@ -74,5 +74,24 @@ async def test_admin_pages_render_in_french_with_thumbnails(svc, seeded):
         assert "Commandant" in deck and "Terrains" in deck
         page = client.get("/prices")
         assert page.status_code == 200 and "Valeur dans les classeurs" in page.text
-        assert "<polyline" in page.text
+        assert 'data-chart="value-series"' in page.text and '"day": "2099-01-01"' in page.text
         assert client.get("/prices", params={"days": 30}).status_code == 200
+
+
+async def test_french_images_are_preferred(db, svc, seeded):
+    with db.tx() as conn:
+        card = library.search_library(conn, query="anneau", images=True)["cards"][0]
+        assert card["image_url"].endswith("solring-fr.jpg")
+
+
+def test_image_fr_migration_requeues_french_lookup(tmp_path):
+    from cardbrain.db import Database
+
+    db = Database(tmp_path / "old.db")
+    db.init()
+    with db.tx() as conn:  # simulate a database created before image_fr existed
+        conn.execute("INSERT INTO oracle_cards (oracle_id, name, updated_at, fr_checked_at) VALUES ('x', 'X', 'now', 'done')")
+        conn.execute("ALTER TABLE oracle_cards DROP COLUMN image_fr")
+    db.init()
+    with db.tx() as conn:
+        assert conn.execute("SELECT fr_checked_at FROM oracle_cards WHERE oracle_id = 'x'").fetchone()[0] is None

@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -239,6 +239,24 @@ CREATE TABLE IF NOT EXISTS price_history (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS price_history_day ON price_history (day);
 
+-- Decks built by Claude, kept until they can be written to Mythic Tools.
+CREATE TABLE IF NOT EXISTS drafts (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL,
+    commander   TEXT,
+    decklist    TEXT NOT NULL,
+    notes       TEXT,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS draft_versions (
+    id          INTEGER PRIMARY KEY,
+    draft_id    INTEGER NOT NULL REFERENCES drafts (id) ON DELETE CASCADE,
+    decklist    TEXT NOT NULL,
+    notes       TEXT,
+    created_at  TEXT NOT NULL
+);
+
 -- Daily value of the whole library.
 CREATE TABLE IF NOT EXISTS value_history (
     day           TEXT PRIMARY KEY,
@@ -254,7 +272,13 @@ MIGRATIONS = [
     ("oracle_cards", "type_line_fr", "TEXT"),
     ("oracle_cards", "text_fr", "TEXT"),
     ("oracle_cards", "fr_checked_at", "TEXT"),
+    ("oracle_cards", "image_fr", "TEXT"),
 ]
+# SQL run once, right after the column it belongs to has been added.
+MIGRATION_HOOKS = {
+    # French images arrived after French names: look every card up again to fetch them.
+    ("oracle_cards", "image_fr"): "UPDATE oracle_cards SET fr_checked_at = NULL",
+}
 
 
 @lru_cache(maxsize=256)
@@ -311,4 +335,6 @@ class Database:
                 existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
                 if column not in existing:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}")
+                    if (table, column) in MIGRATION_HOOKS:
+                        conn.execute(MIGRATION_HOOKS[(table, column)])
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
