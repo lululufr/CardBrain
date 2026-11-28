@@ -1,0 +1,23 @@
+[Unit]
+Description=CardBrain (Mythic Tools <-> Claude MCP bridge)
+Documentation=https://github.com/lululufr/CardBrain
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cardbrain
+Group=cardbrain
+WorkingDirectory=/var/lib/cardbrain
+EnvironmentFile=/etc/cardbrain/cardbrain.env
+Environment=CARDBRAIN_DATA_DIR=/var/lib/cardbrain
+Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/cardbrain/.playwright
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/cardbrain/.venv/bin/cardbrain
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

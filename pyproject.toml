@@ -1,0 +1,38 @@
+[project]
+name = "cardbrain"
+version = "0.1.0"
+description = "Self-hosted bridge between Mythic Tools (MTG) and Claude, exposed as a remote MCP server."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "mcp>=1.20",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "jinja2>=3.1",
+    "python-multipart>=0.0.18",
+    "playwright>=1.48",
+    "apscheduler>=3.10,<4",
+    "pydantic-settings>=2.6",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "httpx>=0.27",
+]
+
+[project.scripts]
+cardbrain = "cardbrain.main:run"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["cardbrain"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}CardBrain{% endblock %}</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">CardBrain</a>
+    <nav>
+      <a href="/">Sources</a>
+      <a href="/library">Bibliothèque</a>
+      <a href="/access">Accès Claude</a>
+    </nav>
+    {% if sync_running %}<span class="pill pill-info">Synchro en cours…</span>{% endif %}
+  </header>
+  <main>
+    {% if ok %}<div class="flash flash-ok">{{ ok }}</div>{% endif %}
+    {% if err %}<div class="flash flash-err">{{ err }}</div>{% endif %}
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

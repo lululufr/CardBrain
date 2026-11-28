@@ -1,0 +1,17 @@
+services:
+  cardbrain:
+    build: .
+    image: cardbrain:latest
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - cardbrain-data:/data
+    ports:
+      # Public side (MCP + OAuth). Put a TLS reverse proxy in front (see README).
+      - "127.0.0.1:8000:8000"
+      # Admin UI + OAuth consent page. Only reachable through your bastion.
+      - "127.0.0.1:8080:8080"
+    shm_size: "512mb"   # Chromium needs more than Docker's default 64 MB of /dev/shm
+
+volumes:
+  cardbrain-data:

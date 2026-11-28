@@ -1,0 +1,361 @@
+"""Read-side queries over the synced library, shaped for the MCP tools."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from collections import OrderedDict
+from typing import Any
+
+COLORS = "WUBRG"
+TYPE_ORDER = ("Creature", "Planeswalker", "Battle", "Instant", "Sorcery", "Artifact", "Enchantment", "Land")
+BOARD_ORDER = ("commander", "main", "sideboard", "maybeboard", "binder")
+_DECKLIST_LINE = re.compile(r"^\s*(?:(?P<qty>\d+)\s*x?\s+)?(?P<name>.+?)(?:\s+\([A-Za-z0-9]{2,6}\).*)?\s*$")
+
+
+def _compact(d: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in d.items() if v not in (None, "", [], {})}
+
+
+def type_category(type_line: str | None) -> str:
+    front = (type_line or "").split("//")[0]
+    for t in TYPE_ORDER:
+        if t in front:
+            return t
+    return "Other"
+
+
+def normalize_colors(value: str | None) -> str | None:
+    if value is None:
+        return None
+    letters = {c for c in value.upper() if c in COLORS + "C"}
+    return "".join(c for c in COLORS if c in letters)
+
+
+def _fts_query(text: str) -> str | None:
+    words = re.findall(r"\w+", text, flags=re.UNICODE)
+    return " ".join(f'"{w}"*' for w in words) or None
+
+
+def _locations(conn: sqlite3.Connection, scryfall_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+    if not scryfall_ids:
+        return {}
+    rows = conn.execute(
+        f"""SELECT e.scryfall_id, e.board, e.finish, SUM(e.quantity) AS qty, s.id AS source_id,
+                   COALESCE(s.name, s.url) AS source_name, s.kind
+            FROM entries e JOIN sources s ON s.id = e.source_id
+            WHERE e.scryfall_id IN ({', '.join('?' * len(scryfall_ids))})
+            GROUP BY e.scryfall_id, s.id, e.board, e.finish""",
+        scryfall_ids,
+    ).fetchall()
+    out: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        out.setdefault(r["scryfall_id"], []).append(
+            _compact({"source_id": r["source_id"], "source": r["source_name"], "kind": r["kind"],
+                      "board": r["board"], "quantity": r["qty"],
+                      "finish": r["finish"] if r["finish"] not in (None, "nonfoil") else None})
+        )
+    return out
+
+
+def search_library(
+    conn: sqlite3.Connection,
+    *,
+    text: str | None = None,
+    name: str | None = None,
+    type_contains: str | None = None,
+    color_identity_within: str | None = None,
+    colors_include: str | None = None,
+    cmc_min: float | None = None,
+    cmc_max: float | None = None,
+    legal_in: str | None = None,
+    rarity: str | None = None,
+    source_id: int | None = None,
+    exclude_decks: bool = False,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    where: list[str] = []
+    params: list[Any] = []
+
+    if text:
+        q = _fts_query(text)
+        if q:
+            where.append("c.rowid IN (SELECT rowid FROM cards_fts WHERE cards_fts MATCH ?)")
+            params.append(q)
+    if name:
+        where.append("(c.name LIKE ? OR c.printed_name LIKE ?)")
+        params += [f"%{name}%", f"%{name}%"]
+    if type_contains:
+        where.append("(c.type_line LIKE ? OR c.printed_type_line LIKE ?)")
+        params += [f"%{type_contains}%", f"%{type_contains}%"]
+    allowed = normalize_colors(color_identity_within)
+    if allowed is not None:
+        for letter in COLORS:
+            if letter not in allowed:
+                where.append(f"instr(c.color_identity, '{letter}') = 0")
+    required = normalize_colors(colors_include)
+    if required:
+        for letter in required:
+            where.append(f"instr(c.colors, '{letter}') > 0")
+    if cmc_min is not None:
+        where.append("c.cmc >= ?")
+        params.append(cmc_min)
+    if cmc_max is not None:
+        where.append("c.cmc <= ?")
+        params.append(cmc_max)
+    if legal_in:
+        where.append("json_extract(c.legalities, '$.' || ?) IN ('legal', 'restricted')")
+        params.append(legal_in.lower())
+    if rarity:
+        where.append("c.rarity = ?")
+        params.append(rarity.lower())
+
+    entry_filter = []
+    if source_id is not None:
+        entry_filter.append("e.source_id = ?")
+        params.append(source_id)
+    if exclude_decks:
+        entry_filter.append("s.kind = 'list'")
+    entry_sql = (" AND " + " AND ".join(entry_filter)) if entry_filter else ""
+
+    sql = f"""
+        SELECT COALESCE(c.oracle_id, c.name) AS key, MIN(c.name) AS name, MAX(c.printed_name) AS printed_name,
+               MAX(c.mana_cost) AS mana_cost, MAX(c.cmc) AS cmc, MAX(c.type_line) AS type_line,
+               MAX(c.oracle_text) AS oracle_text, MAX(c.color_identity) AS color_identity,
+               MAX(c.game_changer) AS game_changer, SUM(e.quantity) AS quantity,
+               GROUP_CONCAT(DISTINCT c.scryfall_id) AS printings
+        FROM cards c
+        JOIN entries e ON e.scryfall_id = c.scryfall_id
+        JOIN sources s ON s.id = e.source_id
+        WHERE {' AND '.join(where) if where else '1'}{entry_sql}
+        GROUP BY key
+        ORDER BY name COLLATE NOCASE
+    """
+    rows = conn.execute(sql, params).fetchall()
+    total = len(rows)
+    page = rows[offset: offset + max(1, min(limit, 200))]
+    printings = [p for r in page for p in r["printings"].split(",")]
+    locs = _locations(conn, printings)
+    cards = []
+    for r in page:
+        locations = [loc for p in r["printings"].split(",") for loc in locs.get(p, [])]
+        cards.append(_compact({
+            "name": r["name"],
+            "printed_name": r["printed_name"] if r["printed_name"] != r["name"] else None,
+            "mana_cost": r["mana_cost"],
+            "cmc": r["cmc"],
+            "type_line": r["type_line"],
+            "oracle_text": r["oracle_text"],
+            "color_identity": r["color_identity"] or "C",
+            "game_changer": bool(r["game_changer"]) or None,
+            "quantity": r["quantity"],
+            "locations": locations,
+        }))
+    return {"total": total, "offset": offset, "returned": len(cards), "cards": cards}
+
+
+def _find_printings(conn: sqlite3.Connection, ref: str) -> list[sqlite3.Row]:
+    ref = ref.strip()
+    rows = conn.execute(
+        "SELECT * FROM cards WHERE scryfall_id = ? OR oracle_id = ? OR name = ? COLLATE NOCASE "
+        "OR printed_name = ? COLLATE NOCASE",
+        (ref, ref, ref, ref),
+    ).fetchall()
+    if rows:
+        oracle = rows[0]["oracle_id"]
+        if oracle:
+            return conn.execute("SELECT * FROM cards WHERE oracle_id = ?", (oracle,)).fetchall()
+        return rows
+    # Split cards / faces: "Fire // Ice" or a face name.
+    return conn.execute(
+        "SELECT * FROM cards WHERE name LIKE ? OR printed_name LIKE ? LIMIT 20", (f"%{ref}%", f"%{ref}%")
+    ).fetchall()
+
+
+def get_card(conn: sqlite3.Connection, ref: str) -> dict[str, Any] | None:
+    rows = _find_printings(conn, ref)
+    if not rows:
+        return None
+    names = {r["name"] for r in rows}
+    if len(names) > 1:
+        return {"ambiguous": True, "matches": sorted(names)[:20]}
+    first = rows[0]
+    locs = _locations(conn, [r["scryfall_id"] for r in rows])
+    return _compact({
+        "name": first["name"],
+        "printed_name": first["printed_name"],
+        "mana_cost": first["mana_cost"],
+        "cmc": first["cmc"],
+        "type_line": first["type_line"],
+        "printed_type_line": first["printed_type_line"],
+        "oracle_text": first["oracle_text"],
+        "printed_text": first["printed_text"],
+        "power": first["power"],
+        "toughness": first["toughness"],
+        "loyalty": first["loyalty"],
+        "colors": first["colors"],
+        "color_identity": first["color_identity"] or "C",
+        "produced_mana": first["produced_mana"],
+        "game_changer": bool(first["game_changer"]) or None,
+        "card_faces": json.loads(first["card_faces"]) if first["card_faces"] else None,
+        "legalities": json.loads(first["legalities"]) if first["legalities"] else None,
+        "oracle_id": first["oracle_id"],
+        "printings": [
+            _compact({
+                "scryfall_id": r["scryfall_id"], "set": r["set_code"], "set_name": r["set_name"],
+                "collector_number": r["collector_number"], "lang": r["lang"], "rarity": r["rarity"],
+                "price_eur": r["price_eur"], "image_url": r["image_url"],
+                "locations": locs.get(r["scryfall_id"], []),
+            })
+            for r in rows
+        ],
+        "total_quantity": sum(loc["quantity"] for r in rows for loc in locs.get(r["scryfall_id"], [])),
+    })
+
+
+def list_sources(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        """SELECT s.*, d.format_name, d.colors, d.commander_oracle_id, d.partner_oracle_id,
+                  (SELECT name FROM cards WHERE oracle_id = d.commander_oracle_id OR scryfall_id = d.commander_oracle_id LIMIT 1) AS commander,
+                  (SELECT name FROM cards WHERE oracle_id = d.partner_oracle_id OR scryfall_id = d.partner_oracle_id LIMIT 1) AS partner
+           FROM sources s LEFT JOIN decks d ON d.source_id = s.id ORDER BY s.kind, s.name"""
+    ).fetchall()
+    return [
+        _compact({
+            "id": r["id"], "kind": r["kind"], "name": r["name"], "url": r["url"],
+            "format": r["format_name"], "colors": r["colors"], "commander": r["commander"],
+            "partner": r["partner"], "card_count": r["card_count"], "status": r["status"],
+            "last_error": r["last_error"], "last_synced_at": r["last_synced_at"],
+        })
+        for r in rows
+    ]
+
+
+def _resolve_source(conn: sqlite3.Connection, ref: str | int) -> sqlite3.Row | None:
+    text = str(ref).strip()
+    if text.isdigit():
+        row = conn.execute("SELECT * FROM sources WHERE id = ? OR remote_id = ?", (int(text), int(text))).fetchone()
+        if row:
+            return row
+    row = conn.execute("SELECT * FROM sources WHERE name = ? COLLATE NOCASE", (text,)).fetchone()
+    if row:
+        return row
+    rows = conn.execute("SELECT * FROM sources WHERE name LIKE ?", (f"%{text}%",)).fetchall()
+    return rows[0] if len(rows) == 1 else None
+
+
+def get_source_contents(conn: sqlite3.Connection, ref: str | int) -> dict[str, Any] | None:
+    src = _resolve_source(conn, ref)
+    if not src:
+        return None
+    deck = conn.execute("SELECT * FROM decks WHERE source_id = ?", (src["id"],)).fetchone()
+    rows = conn.execute(
+        """SELECT e.board, e.quantity, e.finish, c.name, c.printed_name, c.mana_cost, c.cmc, c.type_line,
+                  c.color_identity, c.set_code, c.collector_number, c.price_eur
+           FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id
+           WHERE e.source_id = ? ORDER BY c.cmc, c.name""",
+        (src["id"],),
+    ).fetchall()
+
+    boards: dict[str, OrderedDict[str, list[dict[str, Any]]]] = {}
+    for r in rows:
+        groups = boards.setdefault(r["board"], OrderedDict((t, []) for t in (*TYPE_ORDER, "Other")))
+        groups[type_category(r["type_line"])].append(_compact({
+            "quantity": r["quantity"], "name": r["name"],
+            "printed_name": r["printed_name"] if r["printed_name"] != r["name"] else None,
+            "mana_cost": r["mana_cost"], "type_line": r["type_line"],
+            "set": r["set_code"], "number": r["collector_number"],
+            "foil": True if r["finish"] in ("foil", "etched") else None,
+        }))
+    ordered_boards = {
+        b: {t: cards for t, cards in boards[b].items() if cards}
+        for b in sorted(boards, key=lambda b: BOARD_ORDER.index(b) if b in BOARD_ORDER else 99)
+    }
+    counts = {b: sum(r["quantity"] for r in rows if r["board"] == b) for b in boards}
+    value = round(sum((r["price_eur"] or 0) * r["quantity"] for r in rows), 2)
+    result = {
+        "id": src["id"], "kind": src["kind"], "name": src["name"], "url": src["url"],
+        "last_synced_at": src["last_synced_at"], "counts": counts, "value_eur": value,
+        "boards": ordered_boards,
+    }
+    if deck:
+        result["deck"] = _compact({
+            "format": deck["format_name"], "colors": deck["colors"],
+            "commander": _name_for_oracle(conn, deck["commander_oracle_id"]),
+            "partner": _name_for_oracle(conn, deck["partner_oracle_id"]),
+            "companion": _name_for_oracle(conn, deck["companion_oracle_id"]),
+            "description": deck["description"],
+            "bracket": json.loads(deck["bracket"]) if deck["bracket"] else None,
+        })
+    return _compact(result)
+
+
+def _name_for_oracle(conn: sqlite3.Connection, oracle_id: str | None) -> str | None:
+    if not oracle_id:
+        return None
+    row = conn.execute(
+        "SELECT name FROM cards WHERE oracle_id = ? OR scryfall_id = ? LIMIT 1", (oracle_id, oracle_id)
+    ).fetchone()
+    return row["name"] if row else oracle_id
+
+
+def check_cards(conn: sqlite3.Connection, lines: list[str]) -> dict[str, Any]:
+    """Check a decklist (or plain card names) against the library."""
+    owned, missing, ambiguous = [], [], []
+    for raw in lines:
+        raw = raw.strip()
+        if not raw or raw.startswith(("#", "//")) or raw.endswith(":"):
+            continue
+        m = _DECKLIST_LINE.match(raw)
+        wanted = int(m["qty"]) if m and m["qty"] else 1
+        name = (m["name"] if m else raw).strip()
+        rows = conn.execute(
+            "SELECT scryfall_id, name, oracle_id FROM cards WHERE name = ? COLLATE NOCASE "
+            "OR printed_name = ? COLLATE NOCASE OR name LIKE ? COLLATE NOCASE",
+            (name, name, f"{name} // %"),
+        ).fetchall()
+        names = {r["name"] for r in rows}
+        if len(names) > 1:
+            ambiguous.append({"input": raw, "matches": sorted(names)})
+            continue
+        if not rows:
+            missing.append({"name": name, "wanted": wanted})
+            continue
+        locs = _locations(conn, [r["scryfall_id"] for r in rows])
+        have = sum(loc["quantity"] for r in rows for loc in locs.get(r["scryfall_id"], []))
+        item = {"name": rows[0]["name"], "wanted": wanted, "owned": have,
+                "locations": [loc for r in rows for loc in locs.get(r["scryfall_id"], [])]}
+        (owned if have >= wanted else missing).append(item)
+    return {"owned": owned, "missing": missing, "ambiguous": ambiguous,
+            "summary": {"owned": len(owned), "missing": len(missing), "ambiguous": len(ambiguous)}}
+
+
+def library_stats(conn: sqlite3.Connection) -> dict[str, Any]:
+    totals = conn.execute(
+        "SELECT COUNT(DISTINCT COALESCE(c.oracle_id, c.name)) AS unique_cards, SUM(e.quantity) AS copies, "
+        "ROUND(SUM(COALESCE(c.price_eur, 0) * e.quantity), 2) AS value_eur "
+        "FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id"
+    ).fetchone()
+    by_identity = conn.execute(
+        "SELECT CASE WHEN c.color_identity = '' THEN 'C' ELSE c.color_identity END AS ci, SUM(e.quantity) AS n "
+        "FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id GROUP BY ci ORDER BY n DESC"
+    ).fetchall()
+    type_counts: dict[str, int] = {}
+    for r in conn.execute(
+        "SELECT c.type_line, SUM(e.quantity) AS n FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id "
+        "GROUP BY c.type_line"
+    ):
+        cat = type_category(r["type_line"])
+        type_counts[cat] = type_counts.get(cat, 0) + r["n"]
+    last_run = conn.execute("SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1").fetchone()
+    return _compact({
+        "unique_cards": totals["unique_cards"] or 0,
+        "copies": totals["copies"] or 0,
+        "value_eur": totals["value_eur"] or 0,
+        "by_color_identity": {r["ci"]: r["n"] for r in by_identity},
+        "by_type": dict(sorted(type_counts.items(), key=lambda kv: -kv[1])),
+        "sources": conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0],
+        "last_sync": dict(last_run) if last_run else None,
+    })

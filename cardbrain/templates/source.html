@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}{{ src.name }} · CardBrain{% endblock %}
+{% block content %}
+<section class="card">
+  <h2>{{ src.name }}</h2>
+  <p class="muted">
+    {{ "Deck" if src.kind == "deck" else "Liste" }}
+    {% if src.deck and src.deck.format %} · {{ src.deck.format }}{% endif %}
+    {% if src.deck and src.deck.commander %} · {{ src.deck.commander }}{% if src.deck.partner %} + {{ src.deck.partner }}{% endif %}{% endif %}
+    · {{ "%.2f"|format(src.value_eur or 0) }} € · synchro {{ src.last_synced_at or "jamais" }}
+    · <a href="{{ src.url }}" target="_blank" rel="noreferrer noopener">ouvrir dans Mythic Tools</a>
+  </p>
+  {% for board, groups in (src.boards or {}).items() %}
+    <h3>{{ board|capitalize }} <span class="muted">({{ src.counts[board] }})</span></h3>
+    <div class="columns">
+    {% for type, cards in groups.items() %}
+      <div class="group">
+        <h4>{{ type }} <span class="muted">({{ cards|sum(attribute="quantity") }})</span></h4>
+        <ul>
+        {% for c in cards %}
+          <li><span class="qty">{{ c.quantity }}</span> {{ c.name }}{% if c.printed_name %} <span class="muted">· {{ c.printed_name }}</span>{% endif %}{% if c.foil %} <span class="pill small">foil</span>{% endif %}</li>
+        {% endfor %}
+        </ul>
+      </div>
+    {% endfor %}
+    </div>
+  {% else %}
+    <p class="muted">Aucune carte synchronisée.</p>
+  {% endfor %}
+</section>
+{% endblock %}

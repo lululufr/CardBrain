@@ -1,0 +1,214 @@
+"""SQLite storage. One short-lived connection per unit of work; WAL mode for concurrent readers."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+
+SCHEMA_VERSION = 1
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS sources (
+    id              INTEGER PRIMARY KEY,
+    url             TEXT NOT NULL UNIQUE,
+    kind            TEXT NOT NULL CHECK (kind IN ('deck', 'list')),
+    user_code       TEXT NOT NULL,
+    item_code       TEXT NOT NULL,
+    remote_user_id  INTEGER,
+    remote_id       INTEGER,
+    name            TEXT,
+    status          TEXT NOT NULL DEFAULT 'pending',
+    last_error      TEXT,
+    last_synced_at  TEXT,
+    card_count      INTEGER NOT NULL DEFAULT 0,
+    created_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cards (
+    scryfall_id        TEXT PRIMARY KEY,
+    oracle_id          TEXT,
+    name               TEXT NOT NULL,
+    printed_name       TEXT,
+    lang               TEXT,
+    mana_cost          TEXT,
+    cmc                REAL,
+    type_line          TEXT,
+    printed_type_line  TEXT,
+    oracle_text        TEXT,
+    printed_text       TEXT,
+    colors             TEXT NOT NULL DEFAULT '',
+    color_identity     TEXT NOT NULL DEFAULT '',
+    power              TEXT,
+    toughness          TEXT,
+    loyalty            TEXT,
+    defense            TEXT,
+    rarity             TEXT,
+    set_code           TEXT,
+    set_name           TEXT,
+    collector_number   TEXT,
+    layout             TEXT,
+    legalities         TEXT,
+    produced_mana      TEXT,
+    game_changer       INTEGER NOT NULL DEFAULT 0,
+    card_faces         TEXT,
+    image_url          TEXT,
+    price_eur          REAL,
+    price_usd          REAL,
+    updated_at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS cards_oracle ON cards (oracle_id);
+CREATE INDEX IF NOT EXISTS cards_name ON cards (name COLLATE NOCASE);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS cards_fts USING fts5 (
+    name, printed_name, type_line, oracle_text, printed_text,
+    content = 'cards', content_rowid = 'rowid',
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER IF NOT EXISTS cards_ai AFTER INSERT ON cards BEGIN
+    INSERT INTO cards_fts (rowid, name, printed_name, type_line, oracle_text, printed_text)
+    VALUES (new.rowid, new.name, new.printed_name, new.type_line, new.oracle_text, new.printed_text);
+END;
+CREATE TRIGGER IF NOT EXISTS cards_ad AFTER DELETE ON cards BEGIN
+    INSERT INTO cards_fts (cards_fts, rowid, name, printed_name, type_line, oracle_text, printed_text)
+    VALUES ('delete', old.rowid, old.name, old.printed_name, old.type_line, old.oracle_text, old.printed_text);
+END;
+CREATE TRIGGER IF NOT EXISTS cards_au AFTER UPDATE ON cards BEGIN
+    INSERT INTO cards_fts (cards_fts, rowid, name, printed_name, type_line, oracle_text, printed_text)
+    VALUES ('delete', old.rowid, old.name, old.printed_name, old.type_line, old.oracle_text, old.printed_text);
+    INSERT INTO cards_fts (rowid, name, printed_name, type_line, oracle_text, printed_text)
+    VALUES (new.rowid, new.name, new.printed_name, new.type_line, new.oracle_text, new.printed_text);
+END;
+
+CREATE TABLE IF NOT EXISTS decks (
+    source_id            INTEGER PRIMARY KEY REFERENCES sources (id) ON DELETE CASCADE,
+    remote_id            INTEGER,
+    name                 TEXT,
+    format_id            INTEGER,
+    format_name          TEXT,
+    colors               TEXT,
+    commander_oracle_id  TEXT,
+    partner_oracle_id    TEXT,
+    companion_oracle_id  TEXT,
+    description          TEXT,
+    privacy              TEXT,
+    bracket              TEXT,
+    remote_updated_at    TEXT
+);
+
+CREATE TABLE IF NOT EXISTS entries (
+    id               INTEGER PRIMARY KEY,
+    source_id        INTEGER NOT NULL REFERENCES sources (id) ON DELETE CASCADE,
+    board            TEXT NOT NULL,
+    scryfall_id      TEXT NOT NULL REFERENCES cards (scryfall_id),
+    quantity         INTEGER NOT NULL,
+    finish           TEXT,
+    condition        TEXT,
+    lang             TEXT,
+    remote_entry_id  INTEGER
+);
+CREATE INDEX IF NOT EXISTS entries_source ON entries (source_id);
+CREATE INDEX IF NOT EXISTS entries_card ON entries (scryfall_id);
+
+CREATE TABLE IF NOT EXISTS formats (
+    id    INTEGER PRIMARY KEY,
+    name  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sync_runs (
+    id              INTEGER PRIMARY KEY,
+    trigger         TEXT NOT NULL,
+    started_at      TEXT NOT NULL,
+    finished_at     TEXT,
+    status          TEXT NOT NULL DEFAULT 'running',
+    sources_ok      INTEGER NOT NULL DEFAULT 0,
+    sources_failed  INTEGER NOT NULL DEFAULT 0,
+    message         TEXT
+);
+
+CREATE TABLE IF NOT EXISTS api_tokens (
+    id            INTEGER PRIMARY KEY,
+    name          TEXT NOT NULL,
+    token_hash    TEXT NOT NULL UNIQUE,
+    prefix        TEXT NOT NULL,
+    scopes        TEXT NOT NULL,
+    created_at    TEXT NOT NULL,
+    last_used_at  TEXT,
+    revoked       INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS oauth_clients (
+    client_id    TEXT PRIMARY KEY,
+    client_name  TEXT,
+    info_json    TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    revoked      INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS oauth_pending (
+    id           TEXT PRIMARY KEY,
+    client_id    TEXT NOT NULL REFERENCES oauth_clients (client_id) ON DELETE CASCADE,
+    params_json  TEXT NOT NULL,
+    expires_at   REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oauth_codes (
+    code_hash    TEXT PRIMARY KEY,
+    client_id    TEXT NOT NULL REFERENCES oauth_clients (client_id) ON DELETE CASCADE,
+    data_json    TEXT NOT NULL,
+    expires_at   REAL NOT NULL,
+    used         INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+    id                  INTEGER PRIMARY KEY,
+    client_id           TEXT NOT NULL REFERENCES oauth_clients (client_id) ON DELETE CASCADE,
+    access_hash         TEXT NOT NULL UNIQUE,
+    refresh_hash        TEXT UNIQUE,
+    scopes              TEXT NOT NULL,
+    resource            TEXT,
+    access_expires_at   INTEGER NOT NULL,
+    refresh_expires_at  INTEGER,
+    created_at          TEXT NOT NULL,
+    last_used_at        TEXT,
+    revoked             INTEGER NOT NULL DEFAULT 0
+);
+"""
+
+
+def utcnow() -> str:
+    return datetime.now(UTC).replace(microsecond=0).isoformat()
+
+
+class Database:
+    def __init__(self, path: Path):
+        self.path = path
+
+    def connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path, timeout=30)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA busy_timeout = 30000")
+        return conn
+
+    @contextmanager
+    def tx(self) -> Iterator[sqlite3.Connection]:
+        """Open a connection, commit on success, roll back on error, always close."""
+        conn = self.connect()
+        try:
+            yield conn
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def init(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.tx() as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.executescript(SCHEMA)
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

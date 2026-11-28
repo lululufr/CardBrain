@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="stats">
+  <div class="stat"><span class="stat-value">{{ stats.unique_cards }}</span><span class="stat-label">cartes uniques</span></div>
+  <div class="stat"><span class="stat-value">{{ stats.copies }}</span><span class="stat-label">exemplaires</span></div>
+  <div class="stat"><span class="stat-value">{{ "%.2f"|format(stats.value_eur) }} €</span><span class="stat-label">valeur estimée</span></div>
+  <div class="stat"><span class="stat-value">{{ stats.sources }}</span><span class="stat-label">sources</span></div>
+</section>
+
+<section class="card">
+  <h2>Ajouter un lien Mythic Tools</h2>
+  <form method="post" action="/sources" class="row">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="url" name="url" required placeholder="https://mythic.tools/user/…/deck/…  ou  …/collection/list/…">
+    <button type="submit">Ajouter et synchroniser</button>
+  </form>
+  <p class="hint">Le deck ou la liste doit être partagé (visibilité « non répertorié » ou « public ») dans Mythic Tools.</p>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <h2>Sources</h2>
+    <form method="post" action="/sync">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" class="secondary">Tout synchroniser</button>
+    </form>
+  </div>
+  {% if sources %}
+  <table>
+    <thead><tr><th>Nom</th><th>Type</th><th>Cartes</th><th>Dernière synchro</th><th>État</th><th></th></tr></thead>
+    <tbody>
+    {% for s in sources %}
+      <tr>
+        <td><a href="/sources/{{ s.id }}">{{ s.name or "(en attente)" }}</a>
+          {% if s.commander %}<div class="muted">{{ s.commander }}{% if s.partner %} + {{ s.partner }}{% endif %}</div>{% endif %}
+          <div class="muted small"><a href="{{ s.url }}" rel="noreferrer noopener" target="_blank">{{ s.url }}</a></div></td>
+        <td>{{ "Deck" if s.kind == "deck" else "Liste" }}{% if s.format %}<div class="muted small">{{ s.format }}</div>{% endif %}</td>
+        <td>{{ s.card_count or 0 }}</td>
+        <td class="small">{{ s.last_synced_at or "—" }}</td>
+        <td>
+          {% if s.status == "ok" %}<span class="pill pill-ok">OK</span>
+          {% elif s.status == "error" %}<span class="pill pill-err" title="{{ s.last_error }}">Erreur</span><div class="muted small">{{ s.last_error }}</div>
+          {% else %}<span class="pill">En attente</span>{% endif %}
+        </td>
+        <td class="actions">
+          <form method="post" action="/sources/{{ s.id }}/sync"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary small">Synchroniser</button></form>
+          <form method="post" action="/sources/{{ s.id }}/delete"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger small">Supprimer</button></form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">Aucune source pour l'instant : ajoutez un lien de deck ou de classeur ci-dessus.</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>Historique des synchronisations</h2>
+  <p class="hint">Synchro automatique : <code>{{ settings.sync_cron }}</code> ({{ settings.timezone }}).</p>
+  {% if runs %}
+  <table>
+    <thead><tr><th>#</th><th>Déclencheur</th><th>Début</th><th>Fin</th><th>Résultat</th></tr></thead>
+    <tbody>
+    {% for r in runs %}
+      <tr>
+        <td>{{ r.id }}</td><td>{{ r.trigger }}</td><td class="small">{{ r.started_at }}</td><td class="small">{{ r.finished_at or "…" }}</td>
+        <td>{{ r.status }} ({{ r.sources_ok }} ok, {{ r.sources_failed }} en erreur)
+          {% if r.message %}<div class="muted small pre">{{ r.message }}</div>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="muted">Aucune synchronisation pour l'instant.</p>{% endif %}
+</section>
+{% endblock %}

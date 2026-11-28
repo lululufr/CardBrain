@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Bibliothèque · CardBrain{% endblock %}
+{% block content %}
+<section class="card">
+  <h2>Bibliothèque</h2>
+  <form method="get" action="/library" class="row">
+    <input type="search" name="q" value="{{ q }}" placeholder="Texte, nom, capacité… (ex. « piochez », treasure)">
+    <input type="text" name="type" value="{{ type }}" placeholder="Type (Creature, Elf…)" class="narrow">
+    <input type="text" name="identity" value="{{ identity }}" placeholder="Identité ⊆ (ex. UR)" class="narrow">
+    <button type="submit">Chercher</button>
+  </form>
+  <p class="muted">{{ result.total }} carte(s)</p>
+  <table>
+    <thead><tr><th>Qté</th><th>Carte</th><th>Coût</th><th>Type</th><th>Où</th></tr></thead>
+    <tbody>
+    {% for c in result.cards %}
+      <tr>
+        <td>{{ c.quantity }}</td>
+        <td>{{ c.name }}{% if c.printed_name %}<div class="muted small">{{ c.printed_name }}</div>{% endif %}</td>
+        <td class="small">{{ c.mana_cost or "" }}</td>
+        <td class="small">{{ c.type_line }}</td>
+        <td class="small">{% for l in c.locations %}{{ l.quantity }}× {{ l.source }}{% if l.board and l.board != "binder" %} ({{ l.board }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <div class="pager">
+    {% if page > 0 %}<a href="?q={{ q|urlencode }}&type={{ type|urlencode }}&identity={{ identity|urlencode }}&page={{ page - 1 }}">← Précédent</a>{% endif %}
+    {% if (page + 1) * limit < result.total %}<a href="?q={{ q|urlencode }}&type={{ type|urlencode }}&identity={{ identity|urlencode }}&page={{ page + 1 }}">Suivant →</a>{% endif %}
+  </div>
+</section>
+{% endblock %}
