@@ -46,6 +46,17 @@
 <p class="muted">Aucune source pour l'instant : colle un lien de deck ou de classeur ci-dessus.</p>
 {% endif %}
 
+<details class="help block">
+  <summary>Nouveau brouillon (coller une liste)</summary>
+  <form method="post" action="/drafts" class="draft-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="text" name="name" required maxlength="120" placeholder="Nom du deck">
+    <input type="text" name="commander" placeholder="Commandant (nom anglais)">
+    <textarea name="decklist" rows="6" required placeholder="1 Sol Ring&#10;1 Brainstorm&#10;35 Island"></textarea>
+    <button type="submit" class="small">Enregistrer le brouillon</button>
+  </form>
+</details>
+
 {% if drafts %}
 <h2 class="section-title">Decks préparés par Claude</h2>
 <div class="rows">

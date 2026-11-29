@@ -100,3 +100,12 @@ async def test_web_pages_drafts_practice_and_api(svc, db, seeded):
         with db.tx() as conn:
             oid = conn.execute("SELECT oracle_id FROM cards WHERE name = 'Sol Ring'").fetchone()[0]
         assert client.get(f"/api/prices/card/{oid}").json()[0]["series"]
+
+
+async def test_admin_new_draft_form(svc, db):
+    with TestClient(build_admin_app(svc), base_url="https://admin.example.internal") as client:
+        client.get("/")
+        resp = client.post("/drafts", data={"csrf": client.cookies["cb_csrf"], "name": "Test manuel",
+                                            "commander": "Jace, Test", "decklist": "1 Sol Ring\n2 Island"})
+        assert resp.status_code == 200 and "Brouillon enregistré" in resp.text and "Test manuel" in resp.text
+        assert "Supprimer dans Mythic" not in resp.text

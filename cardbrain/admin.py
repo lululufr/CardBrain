@@ -340,6 +340,24 @@ def build_admin_app(svc: Services) -> FastAPI:
         return render(request, "draft.html", draft=draft, groups=groups, owned=owned, total=total,
                       unresolved=deck.unresolved, export=_export_text(deck))
 
+    @app.post("/drafts", dependencies=[Depends(check_csrf)])
+    def draft_create(name: str = Form(...), commander: str = Form(""), decklist: str = Form(...)):
+        with db.tx() as conn:
+            d = drafts.save(conn, name=name, decklist=decklist, commander=commander.strip() or None)
+        return back(f"/drafts/{d['id']}", ok="Brouillon enregistré.")
+
+    @app.post("/drafts/{draft_id}/mythic/delete", dependencies=[Depends(check_csrf)])
+    async def draft_mythic_delete(draft_id: int):
+        with db.tx() as conn:
+            draft = drafts.get(conn, draft_id)
+        if not draft or not draft.get("mythic_url"):
+            return back(f"/drafts/{draft_id}", err="Ce brouillon n'a pas de deck dans Mythic Tools.")
+        try:
+            await svc.mythic.delete_deck(draft["mythic_url"])
+        except MythicError as exc:
+            return back(f"/drafts/{draft_id}", err=str(exc))
+        return back(f"/drafts/{draft_id}", ok="Deck supprimé de Mythic Tools (les cartes restent dans ta collection).")
+
     @app.post("/drafts/{draft_id}/delete", dependencies=[Depends(check_csrf)])
     def draft_delete(draft_id: int):
         with db.tx() as conn:
