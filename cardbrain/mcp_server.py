@@ -6,6 +6,7 @@ import asyncio
 from typing import Annotated, Any
 
 from mcp.server.auth.middleware.auth_context import get_access_token
+from mcp.server.auth.routes import create_protected_resource_routes
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
@@ -817,6 +818,16 @@ def build_public_app(svc: Services) -> Starlette:
             allowed_origins=["https://claude.ai", "https://claude.com", settings.public_base_url.rstrip("/")],
         ),
     )
+    # The SDK publishes required_scopes (read only) as the resource's scopes_supported, and MCP clients such as
+    # claude.ai request exactly those: the write scope was then never asked for, so the consent page could not
+    # offer it. Publish every scope; the bearer check still only requires read.
+    prm_routes = create_protected_resource_routes(
+        resource_url=server.settings.auth.resource_server_url,
+        authorization_servers=[server.settings.auth.issuer_url],
+        scopes_supported=ALL_SCOPES,
+    )
+    prm_paths = {route.path for route in prm_routes}
+    app.router.routes[:] = prm_routes + [r for r in app.router.routes if getattr(r, "path", None) not in prm_paths]
     app.add_middleware(
         RateLimitMiddleware,
         per_minute=settings.public_rate_limit_per_minute,

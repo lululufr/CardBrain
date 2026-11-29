@@ -8,9 +8,8 @@
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="request_id" value="{{ request_id }}">
     <label class="check small"><input type="checkbox" checked disabled> {{ scope_labels["cardbrain:read"] }}</label><br>
-    {% if "cardbrain:write" in scopes %}
-    <label class="check small"><input type="checkbox" name="allow_write"> {{ scope_labels["cardbrain:write"] }}</label>
-    {% endif %}
+    <label class="check small"><input type="checkbox" name="allow_write"{% if "cardbrain:write" in scopes %} checked{% endif %}> {{ scope_labels["cardbrain:write"] }}</label>
+    <p class="small">Même avec cette permission, Claude montre un aperçu et attend ton accord avant chaque création, modification ou suppression.</p>
     <div class="actions">
       <button type="submit" name="decision" value="approve">Autoriser</button>
       <button type="submit" name="decision" value="deny" class="secondary">Refuser</button>

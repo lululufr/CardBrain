@@ -50,12 +50,20 @@ class CardBrainOAuthProvider:
 
     # --- clients -------------------------------------------------------------------------------
 
+    @staticmethod
+    def _load_client(info_json: str) -> OAuthClientInformationFull:
+        # The owner picks the scopes on the consent page, so any registered client may ask for all of them:
+        # claude.ai registers with the scopes it saw in the metadata at the time (read only before), and the
+        # SDK would otherwise refuse a later request for cardbrain:write with invalid_scope.
+        client = OAuthClientInformationFull.model_validate_json(info_json)
+        return client.model_copy(update={"scope": " ".join(ALL_SCOPES)})
+
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         with self.db.tx() as conn:
             row = conn.execute(
                 "SELECT info_json FROM oauth_clients WHERE client_id = ? AND revoked = 0", (client_id,)
             ).fetchone()
-        return OAuthClientInformationFull.model_validate_json(row["info_json"]) if row else None
+        return self._load_client(row["info_json"]) if row else None
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         allowed = set(self.settings.redirect_uri_allowlist)
@@ -102,12 +110,13 @@ class CardBrainOAuthProvider:
         if not row:
             return None
         return (
-            OAuthClientInformationFull.model_validate_json(row["info_json"]),
+            self._load_client(row["info_json"]),
             AuthorizationParams.model_validate_json(row["params_json"]),
         )
 
     def requested_scopes(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> list[str]:
-        requested = params.scopes or (client.scope.split() if client.scope else ALL_SCOPES)
+        """What the client asked for (pre-ticks the consent page; the owner may still grant more or less)."""
+        requested = params.scopes or ALL_SCOPES
         return [s for s in ALL_SCOPES if s in requested]
 
     def resolve_pending(self, request_id: str, approved: bool, granted_scopes: list[str]) -> str | None:
@@ -123,10 +132,9 @@ class CardBrainOAuthProvider:
                     str(params.redirect_uri), error="access_denied",
                     error_description="Accès refusé par l'utilisateur", state=params.state,
                 )
-            allowed = self.requested_scopes(client, params)
-            scopes = [s for s in allowed if s in granted_scopes]
-            if SCOPE_READ not in scopes:
-                scopes.insert(0, SCOPE_READ)
+            # The owner's choice on the consent page wins over the request (RFC 6749 §3.3: the token response
+            # carries the scope actually granted).
+            scopes = [s for s in ALL_SCOPES if s == SCOPE_READ or s in granted_scopes]
             code = secrets.token_urlsafe(32)
             data = AuthorizationCode(
                 code="",  # never stored in clear
