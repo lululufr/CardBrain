@@ -37,8 +37,18 @@ class MythicOps:
 
     def _created_by_cardbrain(self, url: str) -> bool:
         with self.db.tx() as conn:
-            return conn.execute("SELECT 1 FROM mythic_writes WHERE action = 'create_deck' AND status = 'ok' "
-                                "AND target = ?", (url,)).fetchone() is not None
+            return conn.execute("SELECT 1 FROM mythic_writes WHERE action = 'create_deck' AND status IN "
+                                "('ok', 'partial') AND target = ?", (url,)).fetchone() is not None
+
+    async def _decks_named(self, name: str) -> list[str]:
+        """Decks of the Mythic account with this name (a failed earlier attempt may have left one)."""
+        try:
+            found = await self.writer.discover()
+        except MythicError as exc:
+            log.warning("duplicate check skipped: %s", exc)
+            return []
+        key = name[:100].strip().casefold()
+        return [d["url"] for d in found["decks"] if d["name"].strip().casefold() == key]
 
     # --- helpers -------------------------------------------------------------------------------
 
@@ -148,25 +158,42 @@ class MythicOps:
         deck = await self.analyzer.from_text(draft["decklist"], commander=draft["commander"])
         boards = self._boards(deck)
         text = decklist_text(boards["main"], boards["sideboard"], boards["maybeboard"])
+        same_name = await self._decks_named(draft["name"])
+        if same_name:
+            raise MythicError(
+                f"Un deck « {draft['name']} » existe déjà dans Mythic Tools ({', '.join(same_name)}), sans doute "
+                "laissé par une tentative précédente : supprime-le dans Mythic ou renomme le brouillon (save_draft "
+                "avec un autre nom), puis relance.")
         try:
             result = await self.writer.create_deck(name=draft["name"], commander=preview["commander"],
                                                    privacy=privacy, cards_text=text)
         except MythicError as exc:
             self._log("create_deck", None, "error", {"draft_id": draft_id, "error": str(exc)})
             raise
-        self._log("create_deck", result["url"], "ok", {"draft_id": draft_id, "decklist": draft["decklist"], **result})
+        self._log("create_deck", result["url"], self._write_status(result),
+                  {"draft_id": draft_id, "decklist": draft["decklist"], **result})
         with self.db.tx() as conn:
             conn.execute("UPDATE drafts SET mythic_url = ? WHERE id = ?", (result["url"], draft_id))
         self._after_write(result)
         return result
+
+    @staticmethod
+    def _write_status(result: dict[str, Any]) -> str:
+        return "partial" if result.get("error_after_create") else "ok"
 
     def _after_write(self, result: dict[str, Any], source_id: int | None = None) -> None:
         source_id = source_id or self._register_source(result["url"])
         if source_id:
             self.sync.start_background([source_id], trigger="mythic")
             result["synced_in_cardbrain"] = True
-        if (result.get("collection") or {}).get("linked_to_collection") is False:
-            result["warning"] = ("Deck écrit, mais la liaison avec la collection a échoué : relance-la "
+        if result.get("error_after_create"):
+            result["warning"] = (f"Deck créé dans Mythic Tools ({result['url']}), mais l'étape suivante a échoué "
+                                 f"({result['error_after_create']}). Ne relance pas la création : vérifie le deck "
+                                 "dans Mythic, complète-le avec mythic_add_cards et relie-le avec "
+                                 "mythic_link_collection.")
+        elif (result.get("collection") or {}).get("linked_to_collection") is False:
+            result["warning"] = ("Deck écrit, mais la liaison avec la collection a échoué "
+                                 f"({result['collection'].get('error') or 'raison inconnue'}) : relance-la "
                                  "(mythic_link_collection) ou fais « Update to Match Collection » dans Mythic.")
 
     # --- update a deck CardBrain created from its draft ------------------------------------------
@@ -192,7 +219,7 @@ class MythicOps:
         if url:
             with self.db.tx() as conn:
                 row = conn.execute("SELECT id FROM sources WHERE url = ?", (url,)).fetchone()
-                logged = conn.execute("SELECT details FROM mythic_writes WHERE target = ? AND status = 'ok' AND "
+                logged = conn.execute("SELECT details FROM mythic_writes WHERE target = ? AND status IN ('ok', 'partial') AND "
                                       "action IN ('create_deck', 'update_deck') ORDER BY id DESC LIMIT 1",
                                       (url,)).fetchone()
             if row:  # what Mythic really holds, if it has been synced
@@ -240,8 +267,9 @@ class MythicOps:
             raise MythicError(f"L'ancien deck a été supprimé (cartes rendues à la collection) mais la recréation a "
                               f"échoué : {exc}. Le brouillon est intact : relance mythic_create_deck.") from exc
         details = {"draft_id": draft_id, "decklist": draft["decklist"], "replaces": old_url, **result}
-        self._log("create_deck", result["url"], "ok", details)
-        self._log("update_deck", result["url"], "ok", {**details, "added": preview["added"], "removed": preview["removed"]})
+        self._log("create_deck", result["url"], self._write_status(result), details)
+        self._log("update_deck", result["url"], self._write_status(result),
+                  {**details, "added": preview["added"], "removed": preview["removed"]})
         with self.db.tx() as conn:
             conn.execute("UPDATE drafts SET mythic_url = ? WHERE id = ?", (result["url"], draft_id))
         self._after_write(result)

@@ -74,6 +74,39 @@ async def test_session_import_status_create_add_delete(writer):
     assert found["lists"][1]["url"] == "https://mythic.tools/user/5V7gN6/collection/list/4HgrEA"
 
 
+async def test_crash_after_creation_keeps_the_deck_url(writer):
+    """Both real failures (2026-11-29) created the deck, imported it, then crashed: the URL was lost and the
+    MCP layer only said 'Error executing tool', so the retry made a duplicate."""
+    await writer.import_session(SESSION)
+
+    async def crash(page):
+        raise RuntimeError("Target page, context or browser has been closed")
+
+    writer._link_collection = crash
+    created = await writer.create_deck(name="Test CardBrain", commander="Jace, Multiverse Architect",
+                                       cards_text="1 Sol Ring")
+    assert created["url"] == "https://mythic.tools/user/5V7gN6/deck/newdeck" and created["added"] == 1
+    assert created["collection"] == {"linked_to_collection": False,
+                                     "error": "RuntimeError : Target page, context or browser has been closed"}
+
+    async def import_crash(page, text):
+        raise ValueError("")
+
+    writer._import = import_crash
+    created = await writer.create_deck(name="Test CardBrain", commander="Jace, Multiverse Architect",
+                                       cards_text="1 Sol Ring")
+    assert created["url"].endswith("/deck/newdeck") and created["error_after_create"] == "ValueError : ValueError"
+
+
+async def test_unexpected_browser_error_is_readable(tmp_path):
+    async def hook(ctx):
+        raise KeyError("x")
+
+    writer = MythicWriter(tmp_path / "profile", timeout_seconds=15, context_hook=hook)
+    with pytest.raises(MythicError, match="Erreur inattendue en pilotant Mythic Tools \\(KeyError"):
+        await writer.create_deck(name="X", commander=None)
+
+
 async def test_not_logged_in_is_reported(writer):
     writer.profile_dir.mkdir(parents=True)
     (writer.profile_dir / "x").write_text("x")
@@ -148,6 +181,34 @@ async def test_ops_push_draft_logs_links_and_syncs(db, svc):
         await ops.delete_deck("https://mythic.tools/user/5V7gN6/deck/someoneelse")
     await ops.delete_deck(result["url"])
     assert fake.deleted == [result["url"]]
+
+
+async def test_ops_partial_creation_is_logged_and_blocks_duplicates(db, svc):
+    fake = FakeWriter()
+    real_create = fake.create_deck
+
+    async def create_then_crash(**kw):
+        return {**await real_create(**kw), "collection": None, "error_after_create": "PlaywrightError : boom"}
+
+    fake.create_deck = create_then_crash
+    ops = MythicOps(db, fake, svc.analyzer, svc.sync)
+    with db.tx() as conn:
+        d = drafts.save(conn, name="Mon deck", commander="Jace, Test", decklist="Commander\n1 Jace, Test\nDeck\n1 Sol Ring")
+        twin = drafts.save(conn, name="nouveau", commander="Jace, Test", decklist="Commander\n1 Jace, Test\nDeck\n1 Sol Ring")
+
+    result = await ops.push_draft(d["id"])
+    assert "Ne relance pas la création" in result["warning"] and "boom" in result["warning"]
+    entry = ops.journal()[0]
+    assert (entry["action"], entry["status"], entry["target"]) == ("create_deck", "partial", result["url"])
+    with db.tx() as conn:
+        assert drafts.get(conn, d["id"])["mythic_url"] == result["url"]
+    assert not (await ops.preview_draft(d["id"]))["ready"]  # a second push is refused: no duplicate
+    assert ops._created_by_cardbrain(result["url"])  # it can still be deleted by CardBrain
+
+    # A deck with the same name already in the Mythic account (left by an attempt that lost its URL).
+    with pytest.raises(MythicError, match="existe déjà dans Mythic Tools"):
+        await ops.push_draft(twin["id"])
+    assert len(fake.created) == 1
 
 
 async def test_ops_add_cards_to_synced_deck(db, svc):

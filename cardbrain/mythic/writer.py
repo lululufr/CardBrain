@@ -145,6 +145,10 @@ def decklist_text(main: list[tuple[int, str]], sideboard: list[tuple[int, str]] 
     return "\n".join(lines)
 
 
+def _first_line(exc: BaseException) -> str:
+    return (str(exc).strip().splitlines() or [type(exc).__name__])[0]
+
+
 class MythicWriter:
     def __init__(self, profile_dir: Path, headless: bool = True, timeout_seconds: int = 45, context_hook=None):
         self.profile_dir = profile_dir
@@ -172,7 +176,13 @@ class MythicWriter:
                 page.set_default_timeout(self.timeout)
                 return await fn(page)
             except PlaywrightTimeout as exc:
-                raise MythicError(f"Mythic Tools n'a pas répondu à temps ({str(exc).splitlines()[0]}).") from exc
+                raise MythicError(f"Mythic Tools n'a pas répondu à temps ({_first_line(exc)}).") from exc
+            except MythicError:
+                raise
+            except Exception as exc:  # the MCP layer hides unexpected errors: give the user the real reason
+                log.exception("Mythic Tools browser operation failed")
+                raise MythicError(f"Erreur inattendue en pilotant Mythic Tools ({type(exc).__name__} : "
+                                  f"{_first_line(exc)}).") from exc
             finally:
                 if ctx:
                     await ctx.close()
@@ -358,14 +368,24 @@ class MythicWriter:
                 deck_id = ((data.get("decks") or [{}])[0]).get("id")
             except Exception:
                 deck_id = None
-            await page.wait_for_url(re.compile(r"/user/[^/]+/deck/[^/]+"), timeout=self.timeout)
+            try:
+                await page.wait_for_url(re.compile(r"/user/[^/]+/deck/[^/]+"), timeout=self.timeout)
+            except PlaywrightTimeout as exc:
+                raise MythicError("Le deck a été créé dans Mythic Tools mais la page du deck ne s'est pas ouverte : "
+                                  "vérifie tes decks dans Mythic avant de relancer (risque de doublon).") from exc
             url = page.url.split("?")[0]
             result: dict[str, Any] = {"url": url, "deck_id": deck_id, "name": name, "privacy": privacy}
-            if cards_text.strip():
-                imported = await self._import(page, cards_text)
-                result.update(added=imported.added, failed_cards=imported.failed)
-            if link_collection:
-                result["collection"] = await self._link_collection_safe(page)
+            # From here the deck exists: whatever fails next, its URL must reach the journal and the draft,
+            # otherwise a retry creates a duplicate.
+            try:
+                if cards_text.strip():
+                    imported = await self._import(page, cards_text)
+                    result.update(added=imported.added, failed_cards=imported.failed)
+                if link_collection:
+                    result["collection"] = await self._link_collection_safe(page)
+            except Exception as exc:
+                log.exception("deck %s created, a later step failed", url)
+                result["error_after_create"] = f"{type(exc).__name__} : {_first_line(exc)}"
             return result
         return await self._run(run)
 
@@ -399,7 +419,10 @@ class MythicWriter:
             return await self._link_collection(page)
         except (MythicError, PlaywrightTimeout) as exc:
             log.warning("collection link failed: %s", exc)
-            return {"linked_to_collection": False, "error": str(exc).splitlines()[0]}
+            return {"linked_to_collection": False, "error": _first_line(exc)}
+        except Exception as exc:
+            log.exception("collection link crashed")
+            return {"linked_to_collection": False, "error": f"{type(exc).__name__} : {_first_line(exc)}"}
 
     async def _link_collection(self, page: Page) -> dict[str, Any]:
         """⋮ → Update to Match Collection: Mythic links every card of the deck that is not linked yet to a free
@@ -466,10 +489,23 @@ class MythicWriter:
         resp = await info.value
         if not resp.ok:
             raise MythicError(f"Import refusé par Mythic Tools (HTTP {resp.status}).")
-        result = (await resp.json()).get("result") or {}
+        try:  # the app may refresh right away and drop the body: the import itself has succeeded
+            payload = await resp.json()
+        except Exception as exc:
+            log.warning("import response unreadable: %s", _first_line(exc))
+            payload = None
+        result = payload.get("result") if isinstance(payload, dict) else None
+        result = result if isinstance(result, dict) else {}
         failed = [str(f.get("name") if isinstance(f, dict) else f) for f in result.get("failed_cards") or []]
         try:
             await page.get_by_text("Import Completed").wait_for(timeout=15000)
         except PlaywrightTimeout:
             pass
-        return ImportResult(added=int(result.get("added") or 0), failed=failed)
+        added = result.get("added")
+        if isinstance(added, (list, dict)):
+            added = len(added)
+        try:
+            added = int(added or 0)
+        except (TypeError, ValueError):
+            added = 0
+        return ImportResult(added=added, failed=failed)
