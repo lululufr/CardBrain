@@ -173,19 +173,41 @@ class MythicWriter:
 
     async def _status(self, page: Page) -> dict[str, Any]:
         logs: list[str] = []
-        page.on("console", lambda m: logs.append(m.text) if "onIdTokenChanged" in m.text or "firebase" in m.text.lower()
-                or "cold start" in m.text else None)
+        google: list[str] = []  # Google token service answers (status + error code, never the token)
+
+        def on_console(m) -> None:
+            if "onIdTokenChanged" in m.text or "firebase" in m.text.lower() or "cold start" in m.text:
+                logs.append(m.text[:200])
+
+        async def on_response(r) -> None:
+            if "securetoken.googleapis.com" in r.url or "identitytoolkit.googleapis.com" in r.url:
+                code = None
+                if r.status >= 400:
+                    try:
+                        code = ((await r.json()).get("error") or {}).get("message")
+                    except Exception:
+                        code = None
+                google.append(f"{r.url.split('?')[0].split('/')[-1]} HTTP {r.status}" + (f" {code}" if code else ""))
+
+        page.on("console", on_console)
+        page.on("response", lambda r: asyncio.ensure_future(on_response(r)))
         await page.goto(f"{SITE}/dashboard", wait_until="networkidle")
-        await page.wait_for_timeout(1500)
+        await page.wait_for_timeout(2000)
         if "/login" in page.url:
-            reason = "Session expirée ou invalide"
-            if any("signed user out" in line for line in logs):
-                reason = "Firebase a refusé la session (expirée ou révoquée par Mythic)"
-            elif any("no firebase session" in line or "fire: null" in line for line in logs):
-                reason = "La session copiée n'a pas été reconnue par Firebase"
-            log.info("mythic status: login page; app logs: %s", logs[-5:])
+            joined = " ".join(google)
+            if any(code in joined for code in ("INVALID_REFRESH_TOKEN", "TOKEN_EXPIRED")):
+                reason = "Google a refusé la session (révoquée ou expirée côté Mythic Tools)"
+            elif "USER_DISABLED" in joined or "USER_NOT_FOUND" in joined:
+                reason = "Le compte a été désactivé ou n'existe plus"
+            elif google:
+                reason = "Google n'a pas renouvelé la session"
+            elif any("cold start" in line or "fire: null" in line for line in logs):
+                reason = "La session copiée n'a pas été lue par le site (mauvais texte ou mauvaise clé)"
+            else:
+                reason = "Session expirée ou invalide"
+            log.info("mythic status: login page; google=%s app=%s", google, logs[-5:])
             return {"connected": False, "message": f"{reason} : reconnecte CardBrain à Mythic Tools.",
-                    "diagnostic": logs[-5:]}
+                    "diagnostic": google + logs[-4:]}
         user = await page.evaluate("() => { try { return JSON.parse(localStorage.getItem('user') || '{}').userData || null } catch { return null } }")
         if not user:
             # The app fills its local state shortly after auth: give it a moment.

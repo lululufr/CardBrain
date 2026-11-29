@@ -56,6 +56,7 @@
     <span class="muted small">· vérifié le {{ mythic.checked_at|dt }}</span></p>
   {% elif mythic.configured %}
   <p class="mt0"><span class="pill pill-err">à vérifier</span> <span class="small">{{ mythic.message or "Session enregistrée, pas encore vérifiée." }}</span></p>
+  {% if mythic.diagnostic %}<pre class="small">{{ mythic.diagnostic|join("\n") }}</pre>{% endif %}
   {% else %}
   <p class="mt0 small">CardBrain n'est pas encore connecté à ton compte Mythic Tools. Sans connexion, Claude peut lire tes decks partagés mais pas en créer.</p>
   {% endif %}
