@@ -21,6 +21,31 @@ from .services import build_services
 log = logging.getLogger("cardbrain")
 
 
+async def check_mythic_session(svc) -> None:
+    """Warn the user (in-app + push) when the Mythic Tools session stops working."""
+    from . import alerts
+    from .mythic.writer import MythicError
+
+    if not svc.mythic.writer.configured:
+        return
+    try:
+        status = await svc.mythic.writer.status()
+    except MythicError as exc:
+        status = {"connected": False, "message": str(exc)}
+    with svc.db.tx() as conn:
+        import json as _json
+
+        from .db import utcnow
+        conn.execute("INSERT INTO app_settings (key, value) VALUES ('mythic_status', ?) "
+                     "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                     (_json.dumps({**status, "checked_at": utcnow()}, ensure_ascii=False),))
+        note = None if status.get("connected") else alerts.notify(
+            conn, "mythic", "Session Mythic Tools expirée",
+            "Reconnecte CardBrain à ton compte (onglet Claude) pour que Claude puisse créer des decks.", "/access#mythic")
+    if note:
+        await asyncio.to_thread(svc.push.send, [note])
+
+
 async def serve(settings: Settings) -> None:
     settings.resolved_secret_key()
     db = Database(settings.db_path)
@@ -35,6 +60,7 @@ async def serve(settings: Settings) -> None:
     async def daily() -> None:
         await svc.sync.run(trigger="schedule")
         await svc.enricher.daily()
+        await check_mythic_session(svc)
 
     scheduler = AsyncIOScheduler(timezone=settings.timezone)
     scheduler.add_job(daily, CronTrigger.from_crontab(settings.sync_cron, timezone=settings.timezone),

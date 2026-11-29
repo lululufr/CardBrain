@@ -33,8 +33,9 @@ DECK_URL = re.compile(r"^https://(?:www\.)?mythic\.tools/user/[A-Za-z0-9_-]+/dec
 EXPORT_SNIPPET = (
     "(()=>{const r=indexedDB.open('firebaseLocalStorageDb');r.onsuccess=()=>{const q=r.result"
     ".transaction('firebaseLocalStorage','readonly').objectStore('firebaseLocalStorage').getAll();"
-    "q.onsuccess=async()=>{const t=JSON.stringify({cardbrain:'mythic-session',records:q.result});"
-    "try{await navigator.clipboard.writeText(t);alert('Session Mythic copiée : colle-la dans CardBrain.')}"
+    "q.onsuccess=async()=>{if(!q.result.length){alert('Pas de session : connecte-toi sur mythic.tools puis relance.');"
+    "return}const t=JSON.stringify({cardbrain:'mythic-session',v:2,records:q.result,user:localStorage.getItem('user')});"
+    "try{await navigator.clipboard.writeText(t);alert('Session Mythic copiee : colle-la dans CardBrain.')}"
     "catch(e){prompt('Copie ce texte dans CardBrain :',t)}}}})()"
 )
 
@@ -55,10 +56,27 @@ class ImportResult:
 
 def parse_session(raw: str) -> list[dict[str, Any]]:
     """Validate the text pasted from the export snippet; returns the Firebase auth records."""
+    return parse_export(raw)["records"]
+
+
+def parse_export(raw: str) -> dict[str, Any]:
+    """Firebase auth records + the app's persisted 'user' state (needed: the app checks token AND userData)."""
     try:
         data = json.loads(raw)
     except ValueError as exc:
-        raise MythicError("Texte invalide : colle exactement ce que le favori a copié.") from exc
+        raise MythicError("Texte invalide : colle exactement ce que le code a copié.") from exc
+    user = data.get("user") if isinstance(data, dict) else None
+    if user is not None:
+        try:
+            user_data = (json.loads(user) or {}).get("userData")
+        except (ValueError, AttributeError) as exc:
+            raise MythicError("Texte invalide : données utilisateur Mythic illisibles.") from exc
+        if not (isinstance(user_data, dict) and user_data.get("id")):
+            raise MythicError("Données utilisateur Mythic absentes : recharge mythic.tools connecté, puis relance le code.")
+    return {"records": _records(data), "user": user}
+
+
+def _records(data: Any) -> list[dict[str, Any]]:
     records = data.get("records") if isinstance(data, dict) else data
     if not isinstance(records, list):
         raise MythicError("Texte invalide : session Mythic introuvable.")
@@ -123,7 +141,11 @@ class MythicWriter:
     # --- session -------------------------------------------------------------------------------
 
     async def import_session(self, raw: str) -> dict[str, Any]:
-        records = parse_session(raw)
+        exported = parse_export(raw)
+        records, user = exported["records"], exported["user"]
+        if user is None:
+            raise MythicError("Ce texte vient de l'ancien code d'export : recopie le code affiché dans CardBrain "
+                              "(il copie aussi ton identifiant Mythic) et recommence.")
 
         async def run(page: Page):
             await page.goto(f"{SITE}/faq", wait_until="domcontentloaded")
@@ -140,6 +162,7 @@ class MythicWriter:
                     };
                 });
             }""", records)
+            await page.evaluate("(user) => localStorage.setItem('user', user)", user)
             return await self._status(page)
         return await self._run(run)
 
@@ -149,9 +172,20 @@ class MythicWriter:
         return await self._run(self._status)
 
     async def _status(self, page: Page) -> dict[str, Any]:
+        logs: list[str] = []
+        page.on("console", lambda m: logs.append(m.text) if "onIdTokenChanged" in m.text or "firebase" in m.text.lower()
+                or "cold start" in m.text else None)
         await page.goto(f"{SITE}/dashboard", wait_until="networkidle")
+        await page.wait_for_timeout(1500)
         if "/login" in page.url:
-            return {"connected": False, "message": "Session expirée ou invalide : reconnecte CardBrain à Mythic Tools."}
+            reason = "Session expirée ou invalide"
+            if any("signed user out" in line for line in logs):
+                reason = "Firebase a refusé la session (expirée ou révoquée par Mythic)"
+            elif any("no firebase session" in line or "fire: null" in line for line in logs):
+                reason = "La session copiée n'a pas été reconnue par Firebase"
+            log.info("mythic status: login page; app logs: %s", logs[-5:])
+            return {"connected": False, "message": f"{reason} : reconnecte CardBrain à Mythic Tools.",
+                    "diagnostic": logs[-5:]}
         user = await page.evaluate("() => { try { return JSON.parse(localStorage.getItem('user') || '{}').userData || null } catch { return null } }")
         if not user:
             # The app fills its local state shortly after auth: give it a moment.

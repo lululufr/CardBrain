@@ -24,8 +24,10 @@ LOGIN_CHECK = """
     r.onupgradeneeded = () => r.result.createObjectStore('firebaseLocalStorage', {keyPath: 'fbase_key'});
     r.onsuccess = () => { const q = r.result.transaction('firebaseLocalStorage').objectStore('firebaseLocalStorage').getAll();
       q.onsuccess = () => res(q.result.length > 0); }; r.onerror = () => res(false); });
-  if (!ok) { location.href = '/login'; return; }
-  localStorage.setItem('user', JSON.stringify({userData: {username: 'lululufr', code: '5V7gN6'}}));
+  let user = null; try { user = JSON.parse(localStorage.getItem('user') || 'null'); } catch {}
+  if (!ok || !user || !user.userData || !user.userData.id) {
+    console.log('[auth] cold start with no firebase session — userData persisted but no token');
+    location.href = '/login'; return; }
 })();
 </script>
 """

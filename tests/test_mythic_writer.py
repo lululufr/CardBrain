@@ -8,10 +8,12 @@ from cardbrain.mythic_ops import MythicOps
 
 from . import fake_mythic
 
-SESSION = json.dumps({"cardbrain": "mythic-session", "records": [{
+RECORDS = [{
     "fbase_key": "firebase:authUser:AIzaFAKE:[DEFAULT]",
     "value": {"uid": "u1", "stsTokenManager": {"refreshToken": "r", "accessToken": "a", "expirationTime": 1}},
-}]})
+}]
+USER = json.dumps({"userData": {"id": 439724, "username": "lululufr", "code": "5V7gN6"}})
+SESSION = json.dumps({"cardbrain": "mythic-session", "v": 2, "records": RECORDS, "user": USER})
 
 
 @pytest.fixture
@@ -22,6 +24,8 @@ def writer(tmp_path):
 
 def test_parse_session_validation():
     assert parse_session(SESSION)[0]["value"]["uid"] == "u1"
+    with pytest.raises(MythicError, match="Données utilisateur"):
+        parse_session(json.dumps({"records": RECORDS, "user": json.dumps({"userData": None})}))
     with pytest.raises(MythicError, match="invalide"):
         parse_session("pas du json")
     with pytest.raises(MythicError, match="Aucune session"):
@@ -30,6 +34,11 @@ def test_parse_session_validation():
 
 def test_decklist_text_sections():
     assert decklist_text([(1, "Sol Ring")], [(1, "Island")], None) == "1 Sol Ring\nSideboard\n1 Island"
+
+
+async def test_old_export_format_is_refused(writer):
+    with pytest.raises(MythicError, match="ancien code"):
+        await writer.import_session(json.dumps({"cardbrain": "mythic-session", "records": RECORDS}))
 
 
 async def test_session_import_status_create_add_delete(writer):
