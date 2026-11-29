@@ -9,7 +9,8 @@
     {% elif st.state == "available" %}<span class="pill pill-info">disponible</span>
     {% elif st.state == "ok" %}<span class="pill pill-ok">mise à jour faite</span>
     {% elif st.state in ("failed", "rolled_back") %}<span class="pill pill-err">{{ "retour arrière" if st.state == "rolled_back" else "échec" }}</span>
-    {% elif st.state in ("checking", "running") %}<span class="pill pill-info">en cours</span>{% endif %}
+    {% elif st.state in ("checking", "running") or info.pending_request %}<span class="pill pill-info">en cours</span>
+    {% elif st.state == "interrupted" %}<span class="pill pill-err">interrompue</span>{% endif %}
   </div>
   <dl class="kv">
     <dt>Version</dt><dd><code>{{ running.commit }}</code>{% if running.subject %} <span class="muted">{{ running.subject }}</span>{% endif %}</dd>
@@ -23,7 +24,9 @@
   {% if not info.enabled %}
   <p class="hint">Installation Docker ou manuelle : les mises à jour se font en dehors de CardBrain (<code>git pull &amp;&amp; docker compose up -d --build</code>).</p>
   {% else %}
-  {% if busy %}<p class="hint" data-autorefresh>Opération en cours : la page se mettra à jour toute seule.</p>{% endif %}
+  {% if info.unclaimed_request %}
+  <p class="small down">La demande attend depuis plus d'une minute : le service de mise à jour ne la voit pas. Sur le serveur, en root : <code>systemctl reset-failed cardbrain-update.path; systemctl enable --now cardbrain-update.path</code> (état : <code>systemctl status cardbrain-update.path</code>).</p>
+  {% elif busy %}<p class="hint" data-autorefresh>Opération en cours : la page se mettra à jour toute seule.</p>{% endif %}
   <div class="actions">
     <form method="post" action="/system/update"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="check"><button type="submit" class="secondary small" {% if busy %}disabled{% endif %}>Vérifier</button></form>
     <form method="post" action="/system/update"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="update"><button type="submit" class="small" {% if busy %}disabled{% endif %}>Mettre à jour</button></form>
