@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -300,6 +300,16 @@ CREATE TABLE IF NOT EXISTS app_settings (
     value  TEXT NOT NULL
 );
 
+-- Every change CardBrain made in Mythic Tools (audit trail, and which decks CardBrain created).
+CREATE TABLE IF NOT EXISTS mythic_writes (
+    id          INTEGER PRIMARY KEY,
+    at          TEXT NOT NULL,
+    action      TEXT NOT NULL,
+    target      TEXT,
+    status      TEXT NOT NULL,
+    details     TEXT
+);
+
 -- Daily value of the whole library.
 CREATE TABLE IF NOT EXISTS value_history (
     day           TEXT PRIMARY KEY,
@@ -318,6 +328,7 @@ MIGRATIONS = [
     ("oracle_cards", "image_fr", "TEXT"),
     ("decks", "stats", "TEXT"),
     ("decks", "games", "TEXT"),
+    ("drafts", "mythic_url", "TEXT"),
 ]
 # SQL run once, right after the column it belongs to has been added.
 MIGRATION_HOOKS = {

@@ -13,10 +13,21 @@
   {% if unresolved %}<p class="small down">Cartes non reconnues : {{ unresolved|join(", ") }}</p>{% endif %}
   <div class="actions">
     <a class="button small" href="/practice/draft/{{ draft.id }}">S'entraîner</a>
+    {% if draft.mythic_url %}<a class="button secondary small" href="{{ draft.mythic_url }}" target="_blank" rel="noreferrer noopener">Ouvrir dans Mythic</a>{% endif %}
     <button type="button" class="secondary small" data-copy="#export">Copier pour Mythic Tools</button>
     <form method="post" action="/drafts/{{ draft.id }}/delete" data-confirm="Supprimer ce brouillon ?"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger small">Supprimer</button></form>
   </div>
-  <p class="hint">Dans Mythic Tools : nouveau deck → Importer → colle la liste.</p>
+  <form method="post" action="/drafts/{{ draft.id }}/mythic" class="field-row mt10"
+        data-confirm="Créer ce deck dans ton compte Mythic Tools ?">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <select name="privacy" aria-label="Visibilité dans Mythic Tools">
+      <option value="unlisted">Non répertorié (lien)</option>
+      <option value="private">Privé</option>
+      <option value="public">Public</option>
+    </select>
+    <button type="submit" class="small">{{ "Recréer" if draft.mythic_url else "Créer" }} dans Mythic Tools</button>
+  </form>
+  <p class="hint">Création automatique (environ 30 s) si CardBrain est connecté à ton compte (onglet Claude). Sinon : nouveau deck → Importer → colle la liste copiée.</p>
 </section>
 
 <div class="rows">

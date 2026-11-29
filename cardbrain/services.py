@@ -13,6 +13,8 @@ from .alerts import Push
 from .analysis import DeckAnalyzer
 from .config import Settings
 from .db import Database
+from .mythic.writer import MythicWriter
+from .mythic_ops import MythicOps
 from .deckservices import DeckServices
 from .enrich import Enricher
 from .external.edhrec import Edhrec
@@ -37,6 +39,7 @@ class Services:
     sync: SyncService
     provider: CardBrainOAuthProvider
     push: Push
+    mythic: MythicOps
 
     async def aclose(self) -> None:
         await self.http.aclose()
@@ -58,6 +61,9 @@ def build_services(settings: Settings, db: Database, fetcher: Fetcher,
             await asyncio.to_thread(push.send, created)
 
     enricher.on_snapshot = on_snapshot
+    sync = SyncService(db, fetcher, enricher)
+    writer = MythicWriter(settings.data_dir / "mythic-profile", headless=settings.browser_headless,
+                          timeout_seconds=max(settings.fetch_timeout_seconds, 45))
     return Services(
         settings=settings,
         db=db,
@@ -68,7 +74,8 @@ def build_services(settings: Settings, db: Database, fetcher: Fetcher,
         enricher=enricher,
         analyzer=analyzer,
         decks=DeckServices(db, analyzer, edhrec, scryfall),
-        sync=SyncService(db, fetcher, enricher),
+        sync=sync,
         provider=CardBrainOAuthProvider(db, settings),
         push=push,
+        mythic=MythicOps(db, writer, analyzer, sync),
     )

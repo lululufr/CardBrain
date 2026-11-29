@@ -43,6 +43,10 @@ Pont auto-hébergé entre **Mythic Tools** (tes decks et classeurs Magic) et **C
 | `deck_game_stats` | Parties, victoires et défaites enregistrées dans Mythic Tools |
 | `wishlist_add` / `wishlist` / `wishlist_remove` | Liste de souhaits avec prix cible (notification quand il est atteint) |
 | `price_alerts` / `set_alert_thresholds` | Alertes de prix récentes et seuils |
+| `mythic_status` | Connexion de CardBrain à ton compte Mythic Tools et dernières modifications faites |
+| `mythic_create_deck` | Crée un brouillon comme vrai deck dans Mythic Tools (aperçu d'abord, puis confirmation) |
+| `mythic_add_cards` | Ajoute des cartes à un deck existant de Mythic Tools (aperçu, puis confirmation) |
+| `mythic_delete_deck` | Supprime un deck que CardBrain a lui-même créé (jamais un autre) |
 | `price_report` | Valeur de la collection dans le temps, plus fortes hausses / baisses (pondérées par tes quantités, foil compris), cartes les plus chères, valeur qui dort dans les classeurs |
 | `price_history` | Historique quotidien du prix de chaque impression possédée d'une carte |
 | `trigger_sync` | Relance une synchronisation |
@@ -93,6 +97,20 @@ conseiller : ce qui monte, ce qui baisse, ce qui vaut la peine d'être échangé
 maintenant. L'historique commence au premier relevé : les variations apparaissent dès le deuxième jour.
 L'onglet **Prix** de l'interface montre la courbe de valeur, les variations sur 1, 7, 30 ou 90 jours et les
 cartes les plus chères.
+
+### Écrire dans Mythic Tools
+
+Mythic Tools n'a pas d'API publique d'écriture et signe ses requêtes côté application : CardBrain ne les imite
+pas. Il **pilote le vrai site** dans un navigateur sans interface, connecté avec ta session, et clique comme tu
+le ferais (créer le deck, importer la liste). Pour connecter ton compte : onglet **Claude** → « Mythic Tools
+(écriture) », puis suis les trois étapes (un code à coller dans la console de mythic.tools copie ta session, que
+tu colles dans CardBrain). La session reste dans un profil de navigateur privé sur ton serveur ; le bouton
+« Déconnecter » l'efface.
+
+Garde-fous : Claude montre toujours un aperçu et n'écrit qu'après ton accord ; il faut avoir coché « Créer et
+modifier des decks dans Mythic Tools » en autorisant le connecteur ; chaque écriture est journalisée ; CardBrain
+ne supprime que les decks qu'il a créés. Les decks créés en « non répertorié » sont aussitôt synchronisés.
+Limite actuelle : l'import de Mythic ajoute des cartes mais n'en retire pas.
 
 ### Alertes et liste de souhaits
 

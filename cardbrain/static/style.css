@@ -200,6 +200,10 @@ pre.log { max-height: 320px; overflow-y: auto; font-size: 12px; }
 .help td:first-child { white-space: nowrap; }
 .narrow { max-width: 520px; margin: 20px auto; }
 .narrow-input { flex: 0 0 104px !important; }
+textarea, select { width: 100%; font: inherit; font-size: 16px; color: var(--text); background: var(--bg);
+  border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; }
+select { width: auto; min-height: 36px; }
+#mythic-snippet { max-height: 120px; overflow-y: auto; }
 .dot-inline { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--info); margin-right: 6px; vertical-align: 2px; }
 .thresholds { display: grid; gap: 8px; font-size: 14px; }
 .thresholds input { width: 70px; min-height: 36px; padding: 4px 8px; display: inline-block; text-align: right; }

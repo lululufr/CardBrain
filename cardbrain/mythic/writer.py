@@ -1,0 +1,258 @@
+"""Write to Mythic Tools by driving the real web app with the user's own session.
+
+Mythic Tools has no public write API and signs its API calls client-side, so CardBrain does not call that
+API directly: it opens mythic.tools in a headless browser logged in as the user and clicks through the same
+screens a person would (create deck → import list…). The site signs its own requests.
+
+The session comes from the user's browser (Firebase auth record exported with a bookmarklet) and lives
+only in a private browser profile under the data directory.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from playwright.async_api import BrowserContext, Page, Playwright, async_playwright
+from playwright.async_api import TimeoutError as PlaywrightTimeout
+
+log = logging.getLogger(__name__)
+
+SITE = "https://mythic.tools"
+API = "https://api.mythic.tools"
+PRIVACY_LABELS = {"private": "Private", "unlisted": "Unlisted", "shared": "Shared", "public": "Public"}
+DECK_URL = re.compile(r"^https://(?:www\.)?mythic\.tools/user/[A-Za-z0-9_-]+/deck/[A-Za-z0-9_-]+/?$")
+
+# Run in the user's browser on mythic.tools: copies the Firebase session record to the clipboard.
+EXPORT_SNIPPET = (
+    "(()=>{const r=indexedDB.open('firebaseLocalStorageDb');r.onsuccess=()=>{const q=r.result"
+    ".transaction('firebaseLocalStorage','readonly').objectStore('firebaseLocalStorage').getAll();"
+    "q.onsuccess=async()=>{const t=JSON.stringify({cardbrain:'mythic-session',records:q.result});"
+    "try{await navigator.clipboard.writeText(t);alert('Session Mythic copiée : colle-la dans CardBrain.')}"
+    "catch(e){prompt('Copie ce texte dans CardBrain :',t)}}}})()"
+)
+
+
+class MythicError(RuntimeError):
+    """Readable error for the user/Claude."""
+
+
+class NotLoggedIn(MythicError):
+    pass
+
+
+@dataclass
+class ImportResult:
+    added: int
+    failed: list[str]
+
+
+def parse_session(raw: str) -> list[dict[str, Any]]:
+    """Validate the text pasted from the export snippet; returns the Firebase auth records."""
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise MythicError("Texte invalide : colle exactement ce que le favori a copié.") from exc
+    records = data.get("records") if isinstance(data, dict) else data
+    if not isinstance(records, list):
+        raise MythicError("Texte invalide : session Mythic introuvable.")
+    users = [r for r in records if isinstance(r, dict) and str(r.get("fbase_key", "")).startswith("firebase:authUser:")
+             and isinstance(r.get("value"), dict)
+             and (r["value"].get("stsTokenManager") or {}).get("refreshToken")]
+    if not users:
+        raise MythicError("Aucune session connectée dans ce texte : connecte-toi d'abord à mythic.tools.")
+    return users
+
+
+def decklist_text(main: list[tuple[int, str]], sideboard: list[tuple[int, str]] | None = None,
+                  maybeboard: list[tuple[int, str]] | None = None) -> str:
+    """Text accepted by Mythic's import box (a 'Sideboard'/'Maybeboard' line switches the target board)."""
+    lines = [f"{q} {n}" for q, n in main]
+    for title, cards in (("Sideboard", sideboard), ("Maybeboard", maybeboard)):
+        if cards:
+            lines += [title] + [f"{q} {n}" for q, n in cards]
+    return "\n".join(lines)
+
+
+class MythicWriter:
+    def __init__(self, profile_dir: Path, headless: bool = True, timeout_seconds: int = 45, context_hook=None):
+        self.profile_dir = profile_dir
+        self.context_hook = context_hook  # tests: route mythic.tools to a local fake
+        self.headless = headless
+        self.timeout = timeout_seconds * 1000
+        self._lock = asyncio.Lock()
+
+    # --- browser lifecycle ---------------------------------------------------------------------
+
+    async def _run(self, fn):
+        """Open the private profile, run `fn(page)`, close. One operation at a time."""
+        async with self._lock:
+            self.profile_dir.mkdir(parents=True, exist_ok=True)
+            pw: Playwright = await async_playwright().start()
+            ctx: BrowserContext | None = None
+            try:
+                ctx = await pw.chromium.launch_persistent_context(
+                    str(self.profile_dir), headless=self.headless, locale="en-US",
+                    viewport={"width": 430, "height": 932}, is_mobile=True, has_touch=True,
+                )
+                if self.context_hook:
+                    await self.context_hook(ctx)
+                page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+                page.set_default_timeout(self.timeout)
+                return await fn(page)
+            except PlaywrightTimeout as exc:
+                raise MythicError(f"Mythic Tools n'a pas répondu à temps ({str(exc).splitlines()[0]}).") from exc
+            finally:
+                if ctx:
+                    await ctx.close()
+                await pw.stop()
+
+    @property
+    def configured(self) -> bool:
+        return self.profile_dir.exists() and any(self.profile_dir.iterdir())
+
+    def forget(self) -> None:
+        shutil.rmtree(self.profile_dir, ignore_errors=True)
+
+    # --- session -------------------------------------------------------------------------------
+
+    async def import_session(self, raw: str) -> dict[str, Any]:
+        records = parse_session(raw)
+
+        async def run(page: Page):
+            await page.goto(f"{SITE}/faq", wait_until="domcontentloaded")
+            await page.evaluate("""async (records) => {
+                await new Promise((resolve, reject) => {
+                    const req = indexedDB.open('firebaseLocalStorageDb', 1);
+                    req.onupgradeneeded = () => req.result.createObjectStore('firebaseLocalStorage', {keyPath: 'fbase_key'});
+                    req.onerror = () => reject(req.error);
+                    req.onsuccess = () => {
+                        const tx = req.result.transaction('firebaseLocalStorage', 'readwrite');
+                        const store = tx.objectStore('firebaseLocalStorage');
+                        for (const r of records) store.put(r);
+                        tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+                    };
+                });
+            }""", records)
+            return await self._status(page)
+        return await self._run(run)
+
+    async def status(self) -> dict[str, Any]:
+        if not self.configured:
+            return {"connected": False, "message": "Aucune session Mythic Tools enregistrée."}
+        return await self._run(self._status)
+
+    async def _status(self, page: Page) -> dict[str, Any]:
+        await page.goto(f"{SITE}/dashboard", wait_until="networkidle")
+        if "/login" in page.url:
+            return {"connected": False, "message": "Session expirée ou invalide : reconnecte CardBrain à Mythic Tools."}
+        user = await page.evaluate("() => { try { return JSON.parse(localStorage.getItem('user') || '{}').userData || null } catch { return null } }")
+        if not user:
+            # The app fills its local state shortly after auth: give it a moment.
+            await page.wait_for_timeout(2000)
+            user = await page.evaluate("() => { try { return JSON.parse(localStorage.getItem('user') || '{}').userData || null } catch { return null } }")
+        if not user:
+            return {"connected": False, "message": "Connexion à Mythic Tools non confirmée."}
+        return {"connected": True, "username": user.get("username"), "user_code": user.get("code")}
+
+    async def _ensure_logged(self, page: Page) -> None:
+        if "/login" in page.url:
+            raise NotLoggedIn("Session Mythic Tools expirée : reconnecte CardBrain depuis l'interface (onglet Claude).")
+
+    # --- deck operations -----------------------------------------------------------------------
+
+    async def create_deck(self, *, name: str, commander: str | None, format_id: int = 6, privacy: str = "unlisted",
+                          cards_text: str = "") -> dict[str, Any]:
+        async def run(page: Page):
+            await page.goto(f"{SITE}/decks/create", wait_until="networkidle")
+            await self._ensure_logged(page)
+            await page.locator("select:has(option[value='21'])").first.select_option(str(format_id))
+            if commander:
+                box = page.get_by_placeholder(re.compile("commander name", re.I))
+                await box.fill(commander)
+                choice = page.get_by_text(commander, exact=True).first
+                try:
+                    await choice.click(timeout=15000)
+                except PlaywrightTimeout as exc:
+                    raise MythicError(f"Commandant introuvable dans Mythic Tools : {commander}") from exc
+            await page.get_by_placeholder("Deck Name").fill(name[:100])
+            label = PRIVACY_LABELS.get(privacy, "Unlisted")
+            current = page.locator("button").filter(has_text=re.compile(r"^\s*(PUBLIC|PRIVATE|UNLISTED|SHARED)\s*$"))
+            if await current.count():
+                text = (await current.first.inner_text()).strip().lower()
+                if text != privacy:
+                    await current.first.click()
+                    await page.get_by_text(label, exact=True).first.click()
+            async with page.expect_response(lambda r: r.url == f"{API}/deck" and r.request.method == "POST") as resp_info:
+                await page.locator("button:has-text('Create Deck')").last.click()
+            resp = await resp_info.value
+            if not resp.ok:
+                raise MythicError(f"Mythic Tools a refusé la création du deck (HTTP {resp.status}).")
+            try:  # the app navigates right away: the body may already be gone (the URL is what matters)
+                data = await resp.json()
+                deck_id = ((data.get("decks") or [{}])[0]).get("id")
+            except Exception:
+                deck_id = None
+            await page.wait_for_url(re.compile(r"/user/[^/]+/deck/[^/]+"), timeout=self.timeout)
+            url = page.url.split("?")[0]
+            result: dict[str, Any] = {"url": url, "deck_id": deck_id, "name": name, "privacy": privacy}
+            if cards_text.strip():
+                imported = await self._import(page, cards_text)
+                result.update(added=imported.added, failed_cards=imported.failed)
+            return result
+        return await self._run(run)
+
+    async def add_cards(self, deck_url: str, cards_text: str) -> dict[str, Any]:
+        if not DECK_URL.match(deck_url):
+            raise MythicError("Lien de deck Mythic Tools invalide.")
+
+        async def run(page: Page):
+            await page.goto(deck_url, wait_until="networkidle")
+            await self._ensure_logged(page)
+            imported = await self._import(page, cards_text)
+            return {"url": deck_url, "added": imported.added, "failed_cards": imported.failed}
+        return await self._run(run)
+
+    async def delete_deck(self, deck_url: str) -> dict[str, Any]:
+        if not DECK_URL.match(deck_url):
+            raise MythicError("Lien de deck Mythic Tools invalide.")
+
+        async def run(page: Page):
+            await page.goto(deck_url, wait_until="networkidle")
+            await self._ensure_logged(page)
+            await page.locator("button:has(svg.fa-ellipsis-vertical)").first.click()
+            await page.locator("button").filter(has_text=re.compile(r"^\s*Delete\s*$")).first.click()
+            await page.get_by_placeholder(re.compile("to confirm", re.I)).fill("delete")
+            async with page.expect_response(lambda r: "/permanently" in r.url and r.request.method == "DELETE") as info:
+                await page.locator("button").filter(has_text=re.compile(r"^\s*Delete\s*$")).last.click()
+            resp = await info.value
+            if not resp.ok:
+                raise MythicError(f"Suppression refusée par Mythic Tools (HTTP {resp.status}).")
+            return {"deleted": True, "url": deck_url}
+        return await self._run(run)
+
+    async def _import(self, page: Page, cards_text: str) -> ImportResult:
+        await page.locator("button:has(svg.fa-ellipsis-vertical)").first.click()
+        await page.locator("button").filter(has_text=re.compile(r"^\s*Import\s*$")).first.click()
+        await page.locator("textarea").first.fill(cards_text)
+        await page.locator("button:has-text('Import Preview')").first.click()
+        async with page.expect_response(
+            lambda r: re.search(r"/user/lists/\d+/cards", r.url) is not None and r.request.method == "POST"
+        ) as info:
+            await page.locator("button").filter(has_text=re.compile(r"^\s*Import Cards\s*$")).first.click()
+        resp = await info.value
+        if not resp.ok:
+            raise MythicError(f"Import refusé par Mythic Tools (HTTP {resp.status}).")
+        result = (await resp.json()).get("result") or {}
+        failed = [str(f.get("name") if isinstance(f, dict) else f) for f in result.get("failed_cards") or []]
+        try:
+            await page.get_by_text("Import Completed").wait_for(timeout=15000)
+        except PlaywrightTimeout:
+            pass
+        return ImportResult(added=int(result.get("added") or 0), failed=failed)

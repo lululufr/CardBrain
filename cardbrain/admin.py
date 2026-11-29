@@ -21,6 +21,7 @@ from . import alerts, collection, drafts, library, prices, store, updates
 from .config import Settings
 from .db import Database, utcnow
 from .mythic.links import InvalidLinkError, parse_link
+from .mythic.writer import EXPORT_SNIPPET, MythicError
 from .oauth import CardBrainOAuthProvider
 from .security import ALL_SCOPES, SCOPE_READ, SCOPE_WRITE, STATIC_TOKEN_PREFIX, constant_time_equals, hash_token, new_token
 from .external.scryfall import TAG_LABELS, upsert_oracle_cards
@@ -29,7 +30,7 @@ from .services import Services
 
 HERE = Path(__file__).parent
 CSRF_COOKIE = "cb_csrf"
-SCOPE_LABELS = {SCOPE_READ: "Lire la bibliothèque et les decks", SCOPE_WRITE: "Modifier les decks (à venir)"}
+SCOPE_LABELS = {SCOPE_READ: "Lire la bibliothèque et les decks", SCOPE_WRITE: "Créer et modifier des decks dans Mythic Tools"}
 SYMBOL_URL = "https://svgs.scryfall.io/card-symbols/{}.svg"
 LIBRARY_CHIPS = [
     ("Commandants", "is:commander"), ("Accélération", "otag:ramp"), ("Pioche", "otag:draw or otag:card-advantage"),
@@ -416,7 +417,8 @@ def build_admin_app(svc: Services) -> FastAPI:
                 "(SELECT MAX(last_used_at) FROM oauth_tokens t WHERE t.client_id = c.client_id) AS last_used_at, "
                 "(SELECT COUNT(*) FROM oauth_tokens t WHERE t.client_id = c.client_id AND t.revoked = 0) AS active "
                 "FROM oauth_clients c ORDER BY c.revoked, c.created_at DESC")]
-        return render(request, "access.html", tokens=tokens, clients=clients, new_token_value=new_token_value)
+        return render(request, "access.html", tokens=tokens, clients=clients, new_token_value=new_token_value,
+                      mythic=_mythic_state(), journal=svc.mythic.journal(15), snippet=EXPORT_SNIPPET)
 
     # --- actions ----------------------------------------------------------------------------------
 
@@ -570,6 +572,62 @@ def build_admin_app(svc: Services) -> FastAPI:
         except (ValueError, TypeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return JSONResponse({"ok": True, "devices": svc.push.count()})
+
+    # --- Mythic Tools connection (writes) -------------------------------------------------------------
+
+    def _mythic_state() -> dict[str, Any]:
+        with db.tx() as conn:
+            row = conn.execute("SELECT value FROM app_settings WHERE key = 'mythic_status'").fetchone()
+        state = json.loads(row["value"]) if row else {}
+        state["configured"] = svc.mythic.writer.configured
+        return state
+
+    def _save_mythic_state(status: dict[str, Any]) -> None:
+        with db.tx() as conn:
+            conn.execute("INSERT INTO app_settings (key, value) VALUES ('mythic_status', ?) "
+                         "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                         (json.dumps({**status, "checked_at": utcnow()}, ensure_ascii=False),))
+
+    @app.post("/mythic/session", dependencies=[Depends(check_csrf)])
+    async def mythic_session(session: str = Form(...)):
+        try:
+            status = await svc.mythic.writer.import_session(session)
+        except MythicError as exc:
+            return back("/access", err=str(exc))
+        _save_mythic_state(status)
+        if status.get("connected"):
+            return back("/access", ok=f"Connecté à Mythic Tools en tant que {status.get('username')}.")
+        return back("/access", err=status.get("message") or "Connexion à Mythic Tools non confirmée.")
+
+    @app.post("/mythic/check", dependencies=[Depends(check_csrf)])
+    async def mythic_check():
+        try:
+            status = await svc.mythic.writer.status()
+        except MythicError as exc:
+            status = {"connected": False, "message": str(exc)}
+        _save_mythic_state(status)
+        return back("/access", ok=f"Connecté en tant que {status.get('username')}.") if status.get("connected") \
+            else back("/access", err=status.get("message") or "Non connecté.")
+
+    @app.post("/mythic/forget", dependencies=[Depends(check_csrf)])
+    def mythic_forget():
+        svc.mythic.writer.forget()
+        _save_mythic_state({"connected": False, "message": "Session supprimée."})
+        return back("/access", ok="Session Mythic Tools supprimée de CardBrain.")
+
+    @app.post("/drafts/{draft_id}/mythic", dependencies=[Depends(check_csrf)])
+    async def draft_to_mythic(draft_id: int, privacy: str = Form("unlisted")):
+        if privacy not in ("unlisted", "private", "public"):
+            privacy = "unlisted"
+        try:
+            result = await svc.mythic.push_draft(draft_id, privacy)
+        except MythicError as exc:
+            return back(f"/drafts/{draft_id}", err=str(exc))
+        failed = result.get("failed_cards") or []
+        msg = f"Deck créé dans Mythic Tools ({result.get('added', 0)} cartes importées)."
+        if failed:
+            msg += f" Non reconnues par Mythic : {', '.join(failed[:5])}."
+        return back(f"/drafts/{draft_id}", ok=msg)
 
     # --- OAuth consent ------------------------------------------------------------------------------
 

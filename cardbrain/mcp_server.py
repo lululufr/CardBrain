@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Annotated, Any
 
+from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
@@ -20,7 +21,8 @@ from .external.http import ExternalError
 from .external.scryfall import TAGS, upsert_oracle_cards
 from .query import QueryError
 from .ratelimit import RateLimitMiddleware
-from .security import ALL_SCOPES, SCOPE_READ
+from .mythic.writer import MythicError
+from .security import ALL_SCOPES, SCOPE_READ, SCOPE_WRITE
 from .services import Services
 
 INSTRUCTIONS = """\
@@ -51,8 +53,10 @@ Prefer cards the user owns; when suggesting purchases, give prices.
 More deck services: simulate_deck (goldfish odds + mana base advice), sample_hands (coach mulligans and
 first turns), compare_with_edhrec, suggest_upgrades (owned swaps first, then purchases within a budget),
 suggest_commanders (which commanders the collection already supports best).
-Always save_draft the decks you build: the user sees them in the CardBrain app, can practice with them in the
-built-in playtester and copy them into Mythic Tools (CardBrain cannot write to Mythic Tools yet).
+Always save_draft the decks you build: the user sees them in the CardBrain app and can practice with them.
+Writing to Mythic Tools: mythic_create_deck turns a draft into a real Mythic deck, mythic_add_cards adds cards to
+an existing deck. Both need the user's go-ahead: call them with confirm=false, show the preview, and only call
+again with confirm=true after the user says yes. mythic_status tells whether the Mythic session is connected.
 
 Collection management: plan_deck_build tells where to take each card (binders, other decks, to buy);
 card_availability shows free vs. committed copies; deck_changes / collection_changes show what changed in
@@ -414,6 +418,86 @@ def build_public_app(svc: Services) -> Starlette:
     async def delete_draft(draft_id: int) -> dict[str, Any]:
         """Delete a saved draft (only when the user asks)."""
         return {"deleted": await q(drafts.delete, draft_id)}
+
+    # --- writing to Mythic Tools ----------------------------------------------------------------------
+
+    def can_write() -> bool:
+        token = get_access_token()
+        return token is None or SCOPE_WRITE in (token.scopes or [])
+
+    NO_WRITE = {"error": "Ce connecteur n'a que la permission de lecture. Dans claude.ai, reconnecte le connecteur "
+                         "CardBrain et coche « Créer et modifier des decks dans Mythic Tools » sur la page "
+                         "d'autorisation."}
+
+    @server.tool(annotations=READ_ONLY_EXTERNAL)
+    async def mythic_status() -> dict[str, Any]:
+        """Whether CardBrain is connected to the user's Mythic Tools account (needed to create or change decks),
+        and the latest changes CardBrain made there."""
+        try:
+            status = await svc.mythic.writer.status()
+        except MythicError as exc:
+            status = {"connected": False, "message": str(exc)}
+        return {**status, "can_write": can_write(), "recent_changes": svc.mythic.journal(10)}
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False,
+                                             openWorldHint=True))
+    async def mythic_create_deck(
+        draft_id: Annotated[int, Field(description="Saved draft to create in Mythic Tools (see save_draft)")],
+        privacy: Annotated[str, Field(description="unlisted (default: link only, lets CardBrain sync it), private or public")] = "unlisted",
+        confirm: Annotated[bool, Field(description="False = preview only. Set True only after the user approved the preview")] = False,
+    ) -> dict[str, Any]:
+        """Create a draft as a real deck in the user's Mythic Tools account (commander, main deck, sideboard and
+        maybeboard). First call with confirm=false and show the preview to the user; call again with
+        confirm=true only once they agree. The new deck is then synced into CardBrain."""
+        if privacy not in ("unlisted", "private", "public"):
+            return {"error": "privacy : unlisted, private ou public"}
+        try:
+            if not confirm:
+                return {"preview": await svc.mythic.preview_draft(draft_id, privacy),
+                        "next": "Montre cet aperçu à l'utilisateur et rappelle l'outil avec confirm=true s'il valide."}
+            if not can_write():
+                return NO_WRITE
+            return {"done": await svc.mythic.push_draft(draft_id, privacy)}
+        except MythicError as exc:
+            return _err(exc)
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False,
+                                             openWorldHint=True))
+    async def mythic_add_cards(
+        deck: Annotated[str, Field(description="Synced deck name/id, or a Mythic Tools deck URL")],
+        decklist: Annotated[str, Field(description="Cards to add, one '1 Card Name' per line; 'Sideboard' / 'Maybeboard' lines switch board")],
+        confirm: Annotated[bool, Field(description="False = preview only. True only after the user approved")] = False,
+    ) -> dict[str, Any]:
+        """Add cards to an existing deck in Mythic Tools (main deck, sideboard or maybeboard). Preview first
+        (confirm=false), then confirm=true once the user agrees. Mythic's import only adds cards: removals must
+        still be done in Mythic Tools for now."""
+        try:
+            if not confirm:
+                return {"preview": await svc.mythic.preview_add(deck, decklist),
+                        "next": "Montre cet aperçu à l'utilisateur et rappelle l'outil avec confirm=true s'il valide."}
+            if not can_write():
+                return NO_WRITE
+            return {"done": await svc.mythic.add_cards(deck, decklist)}
+        except MythicError as exc:
+            return _err(exc)
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True,
+                                             openWorldHint=True))
+    async def mythic_delete_deck(
+        deck_url: Annotated[str, Field(description="Mythic Tools URL of a deck that CardBrain created")],
+        confirm: Annotated[bool, Field(description="Must be True, after the user explicitly asked to delete it")] = False,
+    ) -> dict[str, Any]:
+        """Permanently delete a deck that CardBrain created in Mythic Tools (never any other deck). Cards stay in
+        the collection. Only when the user explicitly asks."""
+        if not confirm:
+            return {"preview": {"action": "delete_deck", "deck_url": deck_url,
+                                "warning": "Suppression définitive dans Mythic Tools (les cartes restent dans la collection)."}}
+        if not can_write():
+            return NO_WRITE
+        try:
+            return {"done": await svc.mythic.delete_deck(deck_url)}
+        except MythicError as exc:
+            return _err(exc)
 
     # --- outside the collection ----------------------------------------------------------------------
 
