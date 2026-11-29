@@ -58,6 +58,11 @@ async def serve(settings: Settings) -> None:
     admin_app = build_admin_app(svc)
 
     async def daily() -> None:
+        if svc.mythic.discovery_auto and svc.mythic.writer.configured:
+            try:  # new decks/binders created in Mythic are picked up without pasting links
+                await svc.mythic.discover(apply=True)
+            except Exception as exc:
+                log.warning("daily discovery failed: %s", exc)
         await svc.sync.run(trigger="schedule")
         await svc.enricher.daily()
         await check_mythic_session(svc)

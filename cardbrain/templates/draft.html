@@ -14,21 +14,38 @@
   <div class="actions">
     <a class="button small" href="/practice/draft/{{ draft.id }}">S'entraîner</a>
     {% if draft.mythic_url %}<a class="button secondary small" href="{{ draft.mythic_url }}" target="_blank" rel="noreferrer noopener">Ouvrir dans Mythic</a>
-    <form method="post" action="/drafts/{{ draft.id }}/mythic/delete" data-confirm="Supprimer définitivement ce deck dans Mythic Tools ? (les cartes restent dans ta collection)"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger small">Supprimer dans Mythic</button></form>{% endif %}
+    <form method="post" action="/drafts/{{ draft.id }}/mythic/delete" data-confirm="Supprimer définitivement ce deck dans Mythic Tools ? Ses cartes retournent dans leurs boîtes et classeurs."><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger small">Supprimer dans Mythic</button></form>{% endif %}
     <button type="button" class="secondary small" data-copy="#export">Copier pour Mythic Tools</button>
     <form method="post" action="/drafts/{{ draft.id }}/delete" data-confirm="Supprimer ce brouillon ?"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger small">Supprimer</button></form>
   </div>
+  {% if draft.mythic_url %}
+  {% if update and (update.added or update.removed) %}
+  <div class="mt10 small">
+    <strong>Différences avec Mythic :</strong>
+    {% if update.added %}<span class="up">+ {{ update.added|join(", ") }}</span>{% endif %}
+    {% if update.removed %}<span class="down">− {{ update.removed|join(", ") }}</span>{% endif %}
+  </div>
+  {% if update.ready %}
+  <form method="post" action="/drafts/{{ draft.id }}/mythic/update" class="mt10"
+        data-confirm="Mettre à jour le deck dans Mythic Tools ? Il sera recréé : les cartes retirées retournent dans leurs classeurs, l'historique de parties du deck est perdu.">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" class="small">Mettre à jour dans Mythic Tools</button>
+  </form>
+  {% else %}<p class="small down">{{ update.problems|join(" ; ") }}</p>{% endif %}
+  <p class="hint">{{ update.how }}</p>
+  {% else %}<p class="hint">Le deck dans Mythic Tools correspond à ce brouillon.</p>{% endif %}
+  {% else %}
   <form method="post" action="/drafts/{{ draft.id }}/mythic" class="field-row mt10"
-        data-confirm="Créer ce deck dans ton compte Mythic Tools ?">
+        data-confirm="Créer ce deck dans ton compte Mythic Tools ? Les cartes seront prises dans tes classeurs.">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <select name="privacy" aria-label="Visibilité dans Mythic Tools">
       <option value="unlisted">Non répertorié (lien)</option>
       <option value="private">Privé</option>
       <option value="public">Public</option>
     </select>
-    <button type="submit" class="small">{{ "Recréer" if draft.mythic_url else "Créer" }} dans Mythic Tools</button>
+    <button type="submit" class="small">Créer dans Mythic Tools</button>
   </form>
-  <p class="hint">Création automatique (environ 30 s) si CardBrain est connecté à ton compte (onglet Claude). Sinon : nouveau deck → Importer → colle la liste copiée.</p>
+  <p class="hint">Création automatique (environ 30 s) si CardBrain est connecté à ton compte (onglet Claude) : les cartes sont prises dans tes classeurs (exemplaires libres), celles déjà dans un autre deck restent à acheter. Sinon : nouveau deck → Importer → colle la liste copiée.</p>
+  {% endif %}
 </section>
 
 <div class="rows">
@@ -48,5 +65,26 @@
   {% endfor %}
 </div>
 
-<pre id="export" class="mt10 small">{{ export }}</pre>
+<h2 class="section-title">À acheter · {{ shopping.count }} carte{{ "s" if shopping.count != 1 }} · {{ shopping.total_eur|eur }}</h2>
+{% if shopping.cards %}
+<div class="rows">
+  {% for c in shopping.cards %}
+  <div class="row no-thumb">
+    <span class="minw0">
+      <span class="name">{% if c.quantity > 1 %}<span class="qty">{{ c.quantity }}×</span> {% endif %}{{ c.name_fr or c.name }}</span>
+      <span class="sub">{% if c.in_other_decks %}déjà dans {{ c.in_other_decks|join(", ") }} · {% endif %}{{ c.name if c.name_fr else "" }}</span>
+    </span>
+    <span class="right">{{ c.price_eur|eur }}</span>
+  </div>
+  {% endfor %}
+</div>
+<pre id="shopping" class="mt10 small">{{ shopping.text }}</pre>
+<div class="actions"><button type="button" class="secondary small" data-copy="#shopping">Copier la liste d'achat</button></div>
+<p class="hint">{{ shopping.note }}</p>
+{% else %}
+<p class="muted small">Tout est disponible dans tes classeurs : rien à acheter.</p>
+{% endif %}
+
+<h2 class="section-title">Liste complète</h2>
+<pre id="export" class="small">{{ export }}</pre>
 {% endblock %}

@@ -15,6 +15,13 @@
     <button type="submit">Ajouter</button>
   </form>
   <p class="hint">Deck ou liste de collection partagé (« non répertorié » ou « public »). La synchronisation démarre aussitôt.</p>
+  {% if mythic_ready %}
+  <form method="post" action="/discover" class="mt10">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="submit" class="secondary small">Trouver tous mes decks et classeurs</button>
+  </form>
+  <p class="hint">Avec la connexion Mythic : ajoute d'un coup tous tes decks et boîtes/classeurs, même privés, puis le refait chaque jour. Un élément que tu retires n'est pas réajouté.</p>
+  {% endif %}
 </section>
 
 <div class="block-head section-title">

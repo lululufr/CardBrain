@@ -46,7 +46,11 @@ Pont auto-hébergé entre **Mythic Tools** (tes decks et classeurs Magic) et **C
 | `mythic_status` | Connexion de CardBrain à ton compte Mythic Tools et dernières modifications faites |
 | `mythic_create_deck` | Crée un brouillon comme vrai deck dans Mythic Tools (aperçu d'abord, puis confirmation) |
 | `mythic_add_cards` | Ajoute des cartes à un deck existant de Mythic Tools (aperçu, puis confirmation) |
-| `mythic_delete_deck` | Supprime un deck que CardBrain a lui-même créé (jamais un autre) |
+| `mythic_update_deck` | Applique un brouillon modifié (ajouts **et retraits**) au deck que CardBrain en a créé |
+| `mythic_link_collection` | Prend dans tes classeurs les cartes libres qui manquent à un deck existant |
+| `mythic_discover` | Trouve tous tes decks et classeurs (même privés) et les ajoute, plus besoin de coller les liens |
+| `mythic_delete_deck` | Supprime un deck que CardBrain a lui-même créé (jamais un autre) ; ses cartes retournent dans leurs classeurs |
+| `shopping_list` | Cartes à acheter pour un deck, avec prix et total, prête à coller dans Cardmarket |
 | `price_report` | Valeur de la collection dans le temps, plus fortes hausses / baisses (pondérées par tes quantités, foil compris), cartes les plus chères, valeur qui dort dans les classeurs |
 | `price_history` | Historique quotidien du prix de chaque impression possédée d'une carte |
 | `trigger_sync` | Relance une synchronisation |
@@ -109,8 +113,23 @@ tu colles dans CardBrain). La session reste dans un profil de navigateur privé 
 
 Garde-fous : Claude montre toujours un aperçu et n'écrit qu'après ton accord ; il faut avoir coché « Créer et
 modifier des decks dans Mythic Tools » en autorisant le connecteur ; chaque écriture est journalisée ; CardBrain
-ne supprime que les decks qu'il a créés. Les decks créés en « non répertorié » sont aussitôt synchronisés.
-Limite actuelle : l'import de Mythic ajoute des cartes mais n'en retire pas.
+ne supprime que les decks qu'il a créés. Les decks créés sont aussitôt synchronisés (même privés, grâce à la
+session).
+
+**La collection est physique.** Chaque deck créé ou complété par CardBrain prend ses cartes dans tes boîtes et
+classeurs (« Update to Match Collection » de Mythic : exemplaires libres uniquement, n'importe quelle impression).
+Une carte déjà dans un autre deck n'est jamais déplacée : elle est **à acheter**, et la liste d'achat (page du
+brouillon ou du deck, outil `shopping_list`) la compte comme telle. Supprimer un deck remet chaque carte dans la
+boîte ou le classeur d'où elle venait. CardBrain lit ces liens à chaque synchronisation : un exemplaire de
+classeur pris par un deck n'est plus compté comme libre.
+
+**Modifier un deck** créé par CardBrain : modifie son brouillon, puis « Mettre à jour dans Mythic Tools ». Comme
+l'import de Mythic ne sait pas retirer de cartes, le deck est supprimé (cartes rendues aux classeurs) puis recréé
+et relié à la collection : son lien change et les parties enregistrées dessus dans Mythic sont perdues.
+
+**Découverte automatique** : bouton « Trouver tous mes decks et classeurs » sur l'accueil (ou outil
+`mythic_discover`). Ensuite la découverte tourne chaque jour avant la synchronisation ; un élément retiré de
+CardBrain n'est pas réajouté.
 
 ### Alertes et liste de souhaits
 

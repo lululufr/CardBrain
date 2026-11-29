@@ -255,7 +255,7 @@ def build_admin_app(svc: Services) -> FastAPI:
                 GROUP BY e.source_id HAVING MAX((e.board = 'commander') * 100000 + COALESCE(c.price_eur, 0))
             """)}
         return render(request, "index.html", sources=sources, stats=stats, runs=runs, images=images,
-                      drafts=draft_list)
+                      drafts=draft_list, mythic_ready=svc.mythic.writer.configured)
 
     @app.get("/sources/{source_id}", response_class=HTMLResponse)
     async def source_detail(request: Request, source_id: int):
@@ -263,7 +263,7 @@ def build_admin_app(svc: Services) -> FastAPI:
             contents = library.get_source_contents(conn, source_id, images=True)
         if not contents or contents.get("id") != source_id:
             raise HTTPException(404)
-        analysis = None
+        analysis = deck = None
         if contents["kind"] == "deck":
             try:
                 deck = await svc.analyzer.from_source(source_id)
@@ -276,12 +276,20 @@ def build_admin_app(svc: Services) -> FastAPI:
             if cards and cards[0].get("image_url"):
                 commander_img = cards[0]["image_url"]
                 break
+        shopping = linked = None
         with db.tx() as conn:
             changes = collection.deck_changes(conn, source_id)
             stats_row = conn.execute("SELECT stats FROM decks WHERE source_id = ?", (source_id,)).fetchone()
+            if contents["kind"] == "deck":
+                row = conn.execute("SELECT SUM(quantity) AS n, SUM(COALESCE(linked_qty, 0)) AS l FROM entries "
+                                   "WHERE source_id = ? AND board IN ('commander', 'main')", (source_id,)).fetchone()
+                linked = {"total": row["n"] or 0, "linked": row["l"] or 0}
+                if deck is not None:
+                    shopping = collection.shopping_list(conn, deck)
         game_stats = json.loads(stats_row["stats"]) if stats_row and stats_row["stats"] else None
         return render(request, "source.html", src=contents, analysis=analysis, commander_img=commander_img,
-                      changes=changes, game_stats=game_stats)
+                      changes=changes, game_stats=game_stats, shopping=shopping, linked=linked,
+                      can_write=svc.mythic.writer.configured)
 
     @app.get("/library", response_class=HTMLResponse)
     def library_page(request: Request, q: str = "", page: int = 0):
@@ -337,8 +345,16 @@ def build_admin_app(svc: Services) -> FastAPI:
         groups = _group_entries(deck)
         owned = sum(min(e.owned, e.quantity) for e in deck.playable)
         total = sum(e.quantity for e in deck.playable)
+        with db.tx() as conn:
+            shopping = collection.shopping_list(conn, deck)
+        update = None
+        if draft.get("mythic_url"):
+            try:
+                update = await svc.mythic.preview_update(draft_id)
+            except MythicError:
+                update = None
         return render(request, "draft.html", draft=draft, groups=groups, owned=owned, total=total,
-                      unresolved=deck.unresolved, export=_export_text(deck))
+                      unresolved=deck.unresolved, export=_export_text(deck), shopping=shopping, update=update)
 
     @app.post("/drafts", dependencies=[Depends(check_csrf)])
     def draft_create(name: str = Form(...), commander: str = Form(""), decklist: str = Form(...)):
@@ -353,10 +369,20 @@ def build_admin_app(svc: Services) -> FastAPI:
         if not draft or not draft.get("mythic_url"):
             return back(f"/drafts/{draft_id}", err="Ce brouillon n'a pas de deck dans Mythic Tools.")
         try:
-            await svc.mythic.delete_deck(draft["mythic_url"])
+            result = await svc.mythic.delete_deck(draft["mythic_url"])
         except MythicError as exc:
             return back(f"/drafts/{draft_id}", err=str(exc))
-        return back(f"/drafts/{draft_id}", ok="Deck supprimé de Mythic Tools (les cartes restent dans ta collection).")
+        where = "remises dans leurs boîtes/classeurs" if result.get("cards_back_in_collection") else "gardées"
+        return back(f"/drafts/{draft_id}", ok=f"Deck supprimé de Mythic Tools (cartes {where}).")
+
+    @app.post("/drafts/{draft_id}/mythic/update", dependencies=[Depends(check_csrf)])
+    async def draft_mythic_update(draft_id: int):
+        try:
+            result = await svc.mythic.update_deck(draft_id)
+        except MythicError as exc:
+            return back(f"/drafts/{draft_id}", err=str(exc))
+        return back(f"/drafts/{draft_id}", ok=f"Deck mis à jour dans Mythic Tools : +{len(result['added'])} / "
+                                              f"-{len(result['removed'])} lignes, cartes retirées rendues aux classeurs.")
 
     @app.post("/drafts/{draft_id}/delete", dependencies=[Depends(check_csrf)])
     def draft_delete(draft_id: int):
@@ -459,8 +485,36 @@ def build_admin_app(svc: Services) -> FastAPI:
     @app.post("/sources/{source_id}/delete", dependencies=[Depends(check_csrf)])
     def delete_source(source_id: int):
         with db.tx() as conn:
+            row = conn.execute("SELECT url FROM sources WHERE id = ?", (source_id,)).fetchone()
             store.delete_source(conn, source_id)
-        return back(ok="Source supprimée.")
+        if row:
+            svc.mythic.ignore_source(row["url"])  # the automatic discovery will not add it back
+        return back(ok="Source retirée (elle ne sera pas réajoutée par la découverte automatique).")
+
+    @app.post("/sources/{source_id}/link", dependencies=[Depends(check_csrf)])
+    async def source_link(source_id: int):
+        try:
+            result = await svc.mythic.link_collection(str(source_id))
+        except MythicError as exc:
+            return back(f"/sources/{source_id}", err=str(exc))
+        msg = "Cartes prises dans tes classeurs (exemplaires libres) : synchronisation en cours."
+        if result.get("pull_list_url"):
+            msg += " Liste des cartes à sortir des classeurs disponible dans Mythic."
+        return back(f"/sources/{source_id}", ok=msg)
+
+    @app.post("/discover", dependencies=[Depends(check_csrf)])
+    async def discover():
+        try:
+            result = await svc.mythic.discover(apply=True)
+        except MythicError as exc:
+            return back(err=str(exc))
+        if result.get("warning"):
+            return back(err=result["warning"])
+        names = ", ".join(x["name"] for x in result["new"][:8])
+        if not result["added"]:
+            return back(ok=f"Rien de nouveau : {result['already_tracked']} decks et classeurs déjà suivis.")
+        return back(ok=f"{result['added']} ajouté(s) : {names}. Synchronisation en cours ; la découverte se fera "
+                       "ensuite chaque jour.")
 
     @app.post("/sync", dependencies=[Depends(check_csrf)])
     async def sync_all():
@@ -642,7 +696,9 @@ def build_admin_app(svc: Services) -> FastAPI:
         except MythicError as exc:
             return back(f"/drafts/{draft_id}", err=str(exc))
         failed = result.get("failed_cards") or []
-        msg = f"Deck créé dans Mythic Tools ({result.get('added', 0)} cartes importées)."
+        msg = f"Deck créé dans Mythic Tools ({result.get('added', 0)} cartes importées, prises dans tes classeurs)."
+        if result.get("warning"):
+            msg += " " + result["warning"]
         if failed:
             msg += f" Non reconnues par Mythic : {', '.join(failed[:5])}."
         return back(f"/drafts/{draft_id}", ok=msg)

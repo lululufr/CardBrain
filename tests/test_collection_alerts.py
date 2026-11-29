@@ -143,3 +143,47 @@ async def test_admin_wishlist_alerts_and_push_endpoints(svc, db, seeded):
         assert client.post("/api/push/subscribe", json=sub).status_code == 403
         ok = client.post("/api/push/subscribe", json=sub, headers={"X-CSRF-Token": csrf})
         assert ok.json()["devices"] == 1
+
+
+async def test_shopping_list_counts_other_decks_as_to_buy(db, svc, seeded):
+    deck = await svc.analyzer.from_text(
+        "Commander\n1 Jace, Test\nDeck\n1 Sol Ring\n3 Goblin Guide\n1 Expressive Iteration\n5 Island\n1 Black Lotus")
+    with db.tx() as conn:
+        shop = collection.shopping_list(conn, deck)
+    to_buy = {c["name"]: c for c in shop["cards"]}
+    # Jace and Sol Ring are only in the Jace deck: to buy. Goblin Guide: 2 free in the binder, 1 to buy.
+    assert to_buy["Jace, Test"]["in_other_decks"] == ["Jace"] and to_buy["Sol Ring"]["quantity"] == 1
+    assert to_buy["Goblin Guide"]["quantity"] == 1
+    assert "Expressive Iteration" not in to_buy        # free copy in the binder
+    assert "Island" not in to_buy                       # basic lands excluded by default
+    assert shop["cards"][0]["name"] == "Black Lotus"   # most expensive first
+    assert "1 Black Lotus" in shop["text"] and shop["total_eur"] >= 20000
+
+
+async def test_shopping_list_of_a_synced_deck_is_empty(db, svc, seeded):
+    deck = await svc.analyzer.from_source("Jace")
+    with db.tx() as conn:
+        assert collection.shopping_list(conn, deck)["count"] == 0
+
+
+async def test_binder_copy_linked_to_a_deck_counts_once(db, svc, fetcher, seeded):
+    from .conftest import GOBLIN, LIST_URL, card
+
+    goblins = fetcher.payloads[LIST_URL]["list"]["cards"][1]
+    goblins["list_card_ids"] = [101, 102]
+    linked = card("Goblin Guide", **GOBLIN)
+    linked["collection"] = {"in": True, "from": {"id": 7999877, "name": "Classeur", "holding_id": 101},
+                            "homes": [{"id": 7999877, "name": "Classeur", "holding_id": 101}]}
+    fetcher.payloads[DECK_URL]["lists"]["main"]["grouped_cards"].append({"type": "Creature", "cards": [linked]})
+    await svc.sync.run(trigger="test")
+    with db.tx() as conn:
+        info = collection.availability(conn, ["Goblin Guide"])[0]
+        row = conn.execute("SELECT linked, linked_qty, linked_from FROM entries WHERE linked IS NOT NULL").fetchone()
+    assert (row["linked"], row["linked_qty"], row["linked_from"]) == ("[101]", 1, "Classeur")
+    # 2 copies in the binder, one of them sleeved in the Jace deck: 1 free, 2 owned in total
+    assert info["free"] == 1 and info["total"] == 2
+    assert info["in_decks"] == [{"deck": "Jace", "board": "main", "quantity": 1, "linked_to_collection": 1}]
+    deck = await svc.analyzer.from_text("Commander\n1 Jace, Test\nDeck\n3 Goblin Guide")
+    with db.tx() as conn:
+        shop = {c["name"]: c for c in collection.shopping_list(conn, deck)["cards"]}
+    assert shop["Goblin Guide"]["quantity"] == 2

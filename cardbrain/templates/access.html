@@ -90,7 +90,7 @@
   {% for j in journal %}
   <div class="row no-thumb">
     <span class="minw0">
-      <span class="name">{{ {"create_deck": "Deck créé", "add_cards": "Cartes ajoutées", "delete_deck": "Deck supprimé"}.get(j.action, j.action) }}{% if j.details and j.details.name %} · {{ j.details.name }}{% endif %}</span>
+      <span class="name">{{ {"create_deck": "Deck créé", "add_cards": "Cartes ajoutées", "delete_deck": "Deck supprimé", "update_deck": "Deck mis à jour", "link_collection": "Cartes prises dans les classeurs", "discover": "Découverte"}.get(j.action, j.action) }}{% if j.details and j.details.name %} · {{ j.details.name }}{% endif %}</span>
       <span class="sub">{{ j.at|dt }}{% if j.target %} · {{ j.target }}{% endif %}{% if j.details and j.details.error %} · <span class="down">{{ j.details.error }}</span>{% endif %}</span>
     </span>
     <span class="right"><span class="pill {{ 'pill-ok' if j.status == 'ok' else 'pill-err' }}">{{ "fait" if j.status == "ok" else "échec" }}</span></span>

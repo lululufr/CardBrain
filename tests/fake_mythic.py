@@ -57,10 +57,15 @@ create.addEventListener('click', async () => {
 DECK = """<!doctype html><html><body>""" + COMMON + """
 <button type="button">PRIVATE</button>
 <button id="kebab" type="button"><svg class="svg-inline--fa fa-ellipsis-vertical text-lg"></svg></button>
-<div id="menu" hidden><button type="button">Edit</button><button type="button" id="imp">Import</button><button type="button" id="del">Delete</button></div>
+<div id="menu" hidden><button type="button">Edit</button><button type="button" id="imp">Import</button>
+  <button type="button" id="match">Update to Match Collection</button><button type="button" id="del">Delete</button></div>
+<div id="matchbox" hidden><div><h3>Update Deck to Match Collection</h3><p>This will update all cards…</p>
+  <div><button type="button">Cancel</button><button type="button" id="match2"> Update to Match Collection</button></div></div></div>
 <div id="dialog" hidden><textarea></textarea><button type="button" id="prev">Import Preview</button>
   <button type="button" id="go" hidden>Import Cards</button><div id="done" hidden>Import Completed</div></div>
-<div id="confirmbox" hidden><input placeholder="Type 'delete' to confirm"><button type="button" id="del2">Delete</button></div>
+<div id="confirmbox" hidden><input placeholder="Type 'delete' to confirm">
+  <label><input type="checkbox" id="keep"><span>Restore cards into collection in their respective containers</span></label>
+  <button type="button" id="del2">Delete</button></div>
 <script>
 kebab.addEventListener('click', () => menu.hidden = false);
 imp.addEventListener('click', () => { menu.hidden = true; dialog.hidden = false; });
@@ -71,16 +76,27 @@ go.addEventListener('click', async () => {
   done.hidden = false;
 });
 del.addEventListener('click', () => { menu.hidden = true; confirmbox.hidden = false; });
+match.addEventListener('click', () => { menu.hidden = true; matchbox.hidden = false; });
+match2.addEventListener('click', async () => { await api('PUT', '/user/lists/42/collection/update?page=1&limit=50'); matchbox.hidden = true; });
 del2.addEventListener('click', async () => {
   if (document.querySelector('#confirmbox input').value !== 'delete') return;
-  await fetch('https://api.mythic.tools/deck/2103999/permanently?keep_cards=true', {method: 'DELETE'});
+  await fetch('https://api.mythic.tools/deck/2103999/permanently' + (keep.checked ? '?keep_cards=true' : ''), {method: 'DELETE'});
   location.href = '/decks';
 });
 </script>""" + LOGIN_CHECK + "</body></html>"
 
 PAGES = {"/decks/create": CREATE, "/dashboard": "<!doctype html><html><body>Dashboard" + LOGIN_CHECK + "</body></html>",
          "/faq": "<!doctype html><html><body>FAQ</body></html>", "/login": "<!doctype html><html><body>Login</body></html>",
-         "/decks": "<!doctype html><html><body>Decks</body></html>"}
+         "/decks": "<!doctype html><html><body>Decks" + COMMON + "<script>api('GET', '/user/decks')</script>" + LOGIN_CHECK + "</body></html>",
+         "/collection": "<!doctype html><html><body>Collection" + COMMON + "<script>api('GET', '/user/collection')</script>" + LOGIN_CHECK + "</body></html>"}
+
+DECKS_LISTING = {"decks": [{"id": 2100690, "name": "Jace", "formatid": 6, "created_by": 439724, "active": True},
+                           {"id": 2103999, "name": "Nouveau", "formatid": 6, "created_by": 439724, "active": True}],
+                 "folders": [{"id": 5, "name": "Dossier"}]}
+COLLECTION_LISTING = {"lists": [{"id": 7999877, "name": "Classeur", "type": 1, "owner_userid": 439724},
+                                {"id": 8000001, "name": "Wants", "type": 1, "owner_userid": 439724},
+                                {"id": 8000002, "name": "Boîte", "type": 2, "owner_userid": 439724},
+                                {"id": 7999986, "name": "Jace - Main", "type": 3, "owner_userid": 439724}]}
 
 
 async def install(ctx) -> None:
@@ -104,6 +120,12 @@ async def install(ctx) -> None:
             return
         if req.url.endswith("/deck") and req.method == "POST":
             data = {"decks": [{"id": 2103999, "name": payload["name"]}]}
+        elif req.method == "GET" and req.url.endswith("/user/decks"):
+            data = DECKS_LISTING
+        elif req.method == "GET" and req.url.endswith("/user/collection"):
+            data = COLLECTION_LISTING
+        elif "/collection/update" in req.url:
+            data = {"list": {"id": 42}, "file": {"url": "https://files.example/deck-cards-summary.txt"}}
         elif "/cards" in req.url:
             lines = [ln for ln in payload["lines"] if ln and ln[0].isdigit()]
             failed = [{"name": ln.split(" ", 1)[1]} for ln in lines if "Unknown" in ln]

@@ -68,6 +68,12 @@ class Entry:
     condition: str | None
     lang: str | None
     remote_entry_id: int | None
+    # Collection links (Mythic "collection status"): a binder entry lists its copies (holdings); a deck entry
+    # linked to the collection says which binder copies it uses. Unlinked deck cards are just planned copies.
+    holdings: list[int] = field(default_factory=list)
+    linked: list[int] = field(default_factory=list)
+    linked_qty: int = 0
+    linked_from: str | None = None
 
 
 @dataclass
@@ -179,13 +185,37 @@ def parse_card(raw: dict[str, Any]) -> CardData:
     )
 
 
+def _ids(values: Any) -> list[int]:
+    out = []
+    for v in values if isinstance(values, list) else []:
+        try:
+            out.append(int(v))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _links(raw: dict[str, Any], board: str, quantity: int) -> dict[str, Any]:
+    if board == "binder":
+        ids = _ids(raw.get("list_card_ids")) or _ids([raw.get("list_card_id")])
+        return {"holdings": ids}
+    coll = raw.get("collection")
+    if not isinstance(coll, dict) or coll.get("in") is not True or raw.get("proxy") is True:
+        return {}
+    homes = [h for h in coll.get("homes") or [] if isinstance(h, dict)]
+    origin = coll.get("from") if isinstance(coll.get("from"), dict) else {}
+    held = _ids([h.get("holding_id") for h in homes]) or _ids([origin.get("holding_id")])
+    return {"linked": held, "linked_qty": min(quantity, len(held)) if held else quantity,
+            "linked_from": _str(origin.get("name")) or next((_str(h.get("name")) for h in homes), None)}
+
+
 def _entry(raw: dict[str, Any], board: str) -> Entry:
     quantity = raw.get("quantity")
     try:
         quantity = max(int(quantity), 0)
     except (TypeError, ValueError):
         quantity = 1
-    return Entry(
+    return Entry(**_links(raw, board, quantity),
         card=parse_card(raw),
         board=board,
         quantity=quantity,

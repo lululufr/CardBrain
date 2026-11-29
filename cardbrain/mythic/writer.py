@@ -1,8 +1,9 @@
 """Write to Mythic Tools by driving the real web app with the user's own session.
 
-Mythic Tools has no public write API and signs its API calls client-side, so CardBrain does not call that
-API directly: it opens mythic.tools in a headless browser logged in as the user and clicks through the same
-screens a person would (create deck → import list…). The site signs its own requests.
+Mythic Tools signs its web API calls client-side (its official API needs a key granted by its team), so
+CardBrain does not call that API directly: it opens mythic.tools in a headless browser logged in as the user
+and clicks through the same screens a person would (create deck → import list → update to match collection…).
+The site signs its own requests.
 
 The session comes from the user's browser (Firebase auth record exported with a bookmarklet) and lives
 only in a private browser profile under the data directory.
@@ -52,6 +53,52 @@ class NotLoggedIn(MythicError):
 class ImportResult:
     added: int
     failed: list[str]
+
+
+# Global lists Mythic creates for every user that do not hold owned cards.
+NOT_OWNED_LISTS = {"wants", "recent", "wishlist"}
+MATCH = re.compile(r"^\s*Update to Match Collection\s*$")
+
+
+def _walk(obj: Any):
+    if isinstance(obj, dict):
+        yield obj
+        for v in obj.values():
+            yield from _walk(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _walk(v)
+
+
+def parse_discovery(user_id: int, captured: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Decks and boxes/binders found in the app's own listing responses (/user/decks, /user/collection)."""
+    from .links import link_for
+
+    decks: dict[int, dict[str, Any]] = {}
+    lists: dict[int, dict[str, Any]] = {}
+    shapes = []
+    for url, payload in captured:
+        found = 0
+        for d in _walk(payload):
+            ident, name = d.get("id"), d.get("name")
+            if not isinstance(ident, int) or not isinstance(name, str) or d.get("deleted") is True:
+                continue
+            owner = d.get("created_by") or d.get("owner_userid") or user_id
+            if owner != user_id:
+                continue
+            if "formatid" in d or "commander" in d:
+                if d.get("active") is False or d.get("is_archived") is True:
+                    continue
+                decks.setdefault(ident, {"name": name, "url": link_for("deck", user_id, ident).url, "id": ident})
+                found += 1
+            elif "/collection" in url and d.get("type") in (1, 2) and name.strip().lower() not in NOT_OWNED_LISTS:
+                lists.setdefault(ident, {"name": name, "url": link_for("list", user_id, ident).url, "id": ident,
+                                         "kind": "binder" if d.get("type") == 1 else "box"})
+                found += 1
+        top = list(payload)[:12] if isinstance(payload, dict) else f"list[{len(payload)}]"
+        shapes.append({"api": url.replace(API, "").split("?")[0], "keys": top, "items": found})
+    return {"decks": sorted(decks.values(), key=lambda x: x["name"].lower()),
+            "lists": sorted(lists.values(), key=lambda x: x["name"].lower()), "responses": shapes}
 
 
 def parse_session(raw: str) -> list[dict[str, Any]]:
@@ -247,10 +294,40 @@ class MythicWriter:
             return results
         return await self._run(run)
 
+    async def discover(self) -> dict[str, Any]:
+        """List the user's decks and boxes/binders (private ones included) as the app shows them."""
+        async def run(page: Page):
+            captured: list[tuple[str, Any]] = []
+            pending: list[asyncio.Future] = []
+            pattern = re.compile(r"/user/(decks|collection)(\?|$)|/user/\d+/(deckslist|collection)(\?|$)")
+
+            async def grab(r) -> None:
+                try:
+                    captured.append((r.url, await r.json()))
+                except Exception:
+                    pass
+
+            def on_response(r) -> None:
+                if r.request.method == "GET" and r.url.startswith(API) and pattern.search(r.url) and r.ok:
+                    pending.append(asyncio.ensure_future(grab(r)))
+
+            page.on("response", on_response)
+            for path in ("/decks", "/collection"):
+                await page.goto(f"{SITE}{path}", wait_until="networkidle")
+                await self._ensure_logged(page)
+                await page.wait_for_timeout(1500)
+                if pending:
+                    await asyncio.gather(*pending)
+            user = await page.evaluate("() => { try { return JSON.parse(localStorage.getItem('user') || '{}').userData || null } catch { return null } }")
+            if not user or not user.get("id"):
+                raise NotLoggedIn("Session Mythic Tools expirée : reconnecte CardBrain depuis l'interface (onglet Claude).")
+            return parse_discovery(int(user["id"]), captured)
+        return await self._run(run)
+
     # --- deck operations -----------------------------------------------------------------------
 
     async def create_deck(self, *, name: str, commander: str | None, format_id: int = 6, privacy: str = "unlisted",
-                          cards_text: str = "") -> dict[str, Any]:
+                          cards_text: str = "", link_collection: bool = True) -> dict[str, Any]:
         async def run(page: Page):
             await page.goto(f"{SITE}/decks/create", wait_until="networkidle")
             await self._ensure_logged(page)
@@ -287,10 +364,12 @@ class MythicWriter:
             if cards_text.strip():
                 imported = await self._import(page, cards_text)
                 result.update(added=imported.added, failed_cards=imported.failed)
+            if link_collection:
+                result["collection"] = await self._link_collection_safe(page)
             return result
         return await self._run(run)
 
-    async def add_cards(self, deck_url: str, cards_text: str) -> dict[str, Any]:
+    async def add_cards(self, deck_url: str, cards_text: str, link_collection: bool = True) -> dict[str, Any]:
         if not DECK_URL.match(deck_url):
             raise MythicError("Lien de deck Mythic Tools invalide.")
 
@@ -298,8 +377,54 @@ class MythicWriter:
             await page.goto(deck_url, wait_until="networkidle")
             await self._ensure_logged(page)
             imported = await self._import(page, cards_text)
-            return {"url": deck_url, "added": imported.added, "failed_cards": imported.failed}
+            result = {"url": deck_url, "added": imported.added, "failed_cards": imported.failed}
+            if link_collection:
+                result["collection"] = await self._link_collection_safe(page)
+            return result
         return await self._run(run)
+
+    async def link_collection(self, deck_url: str) -> dict[str, Any]:
+        if not DECK_URL.match(deck_url):
+            raise MythicError("Lien de deck Mythic Tools invalide.")
+
+        async def run(page: Page):
+            await page.goto(deck_url, wait_until="networkidle")
+            await self._ensure_logged(page)
+            return {"url": deck_url, **await self._link_collection(page)}
+        return await self._run(run)
+
+    async def _link_collection_safe(self, page: Page) -> dict[str, Any]:
+        """The deck exists at this point: a failed link must not hide that, report it instead."""
+        try:
+            return await self._link_collection(page)
+        except (MythicError, PlaywrightTimeout) as exc:
+            log.warning("collection link failed: %s", exc)
+            return {"linked_to_collection": False, "error": str(exc).splitlines()[0]}
+
+    async def _link_collection(self, page: Page) -> dict[str, Any]:
+        """⋮ → Update to Match Collection: Mythic links every card of the deck that is not linked yet to a free
+        copy from the user's boxes/binders (any printing), so the card leaves the binder for this deck."""
+        await page.locator("button:has(svg.fa-ellipsis-vertical)").first.click()
+        try:
+            await page.locator("button").filter(has_text=MATCH).first.click(timeout=10000)
+        except PlaywrightTimeout as exc:
+            raise MythicError("Action « Update to Match Collection » introuvable dans Mythic Tools.") from exc
+        modal = page.locator("div:has(> h3:text-is('Update Deck to Match Collection'))").last
+        async with page.expect_response(
+            lambda r: re.search(r"/user/lists/\d+/collection/update", r.url) is not None and r.request.method == "PUT"
+        ) as info:
+            await modal.locator("button").filter(has_text=MATCH).last.click()
+        resp = await info.value
+        if not resp.ok:
+            raise MythicError(f"Mythic Tools a refusé la liaison à la collection (HTTP {resp.status}).")
+        pull_list = None
+        try:
+            data = await resp.json()
+            file = data.get("file") or (data.get("lists") or {}).get("file") or (data.get("list") or {}).get("file")
+            pull_list = file.get("url") if isinstance(file, dict) else None
+        except Exception:
+            pass
+        return {"linked_to_collection": True, "pull_list_url": pull_list}
 
     async def delete_deck(self, deck_url: str) -> dict[str, Any]:
         if not DECK_URL.match(deck_url):
@@ -311,12 +436,17 @@ class MythicWriter:
             await page.locator("button:has(svg.fa-ellipsis-vertical)").first.click()
             await page.locator("button").filter(has_text=re.compile(r"^\s*Delete\s*$")).first.click()
             await page.get_by_placeholder(re.compile("to confirm", re.I)).fill("delete")
+            restore = page.locator("label").filter(has_text=re.compile("Restore cards into collection", re.I))
+            if await restore.count():
+                box = restore.first.locator("input[type=checkbox]")
+                if await box.count() and not await box.first.is_checked():
+                    await box.first.check()
             async with page.expect_response(lambda r: "/permanently" in r.url and r.request.method == "DELETE") as info:
                 await page.locator("button").filter(has_text=re.compile(r"^\s*Delete\s*$")).last.click()
             resp = await info.value
             if not resp.ok:
                 raise MythicError(f"Suppression refusée par Mythic Tools (HTTP {resp.status}).")
-            return {"deleted": True, "url": deck_url}
+            return {"deleted": True, "url": deck_url, "cards_back_in_collection": "keep_cards=true" in resp.url}
         return await self._run(run)
 
     async def _import(self, page: Page, cards_text: str) -> ImportResult:
@@ -324,6 +454,11 @@ class MythicWriter:
         await page.locator("button").filter(has_text=re.compile(r"^\s*Import\s*$")).first.click()
         await page.locator("textarea").first.fill(cards_text)
         await page.locator("button:has-text('Import Preview')").first.click()
+        duplicates = page.get_by_text("Add all cards (including duplicates)")
+        try:  # adding to a deck that already has some of these cards: keep every requested copy
+            await duplicates.first.click(timeout=2500)
+        except PlaywrightTimeout:
+            pass
         async with page.expect_response(
             lambda r: re.search(r"/user/lists/\d+/cards", r.url) is not None and r.request.method == "POST"
         ) as info:

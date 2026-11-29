@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -329,6 +329,10 @@ MIGRATIONS = [
     ("decks", "stats", "TEXT"),
     ("decks", "games", "TEXT"),
     ("drafts", "mythic_url", "TEXT"),
+    ("entries", "holdings", "TEXT"),
+    ("entries", "linked", "TEXT"),
+    ("entries", "linked_qty", "INTEGER"),
+    ("entries", "linked_from", "TEXT"),
 ]
 # SQL run once, right after the column it belongs to has been added.
 MIGRATION_HOOKS = {

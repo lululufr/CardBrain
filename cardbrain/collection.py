@@ -65,19 +65,36 @@ def collection_changes(conn: sqlite3.Connection, days: int = 30) -> dict[str, An
 
 
 def availability(conn: sqlite3.Connection, names: list[str], for_source: int | None = None) -> list[dict[str, Any]]:
-    """For each card: copies free in binders vs. committed to decks (and which decks)."""
+    """For each card: copies free in binders vs. committed to decks (and which decks).
+
+    A binder copy that Mythic links to a deck ("collection status") is listed in both places: it counts once,
+    in the deck, and is not free. Deck copies not linked to the collection are counted as the user's own copies
+    sitting in that deck (decks built before collection tracking)."""
     out = []
     for name in names:
         rows = conn.execute(
-            """SELECT s.id AS source_id, COALESCE(s.name, s.url) AS source, s.kind, e.board, SUM(e.quantity) AS qty
+            """SELECT s.id AS source_id, COALESCE(s.name, s.url) AS source, s.kind, e.board, e.quantity,
+                      e.holdings, e.linked, COALESCE(e.linked_qty, 0) AS linked_qty
                FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id JOIN sources s ON s.id = e.source_id
                LEFT JOIN oracle_cards o ON o.oracle_id = c.oracle_id
-               WHERE c.name = ? COLLATE NOCASE OR c.name LIKE ? COLLATE NOCASE OR o.name_fr = ? COLLATE NOCASE
-               GROUP BY s.id, e.board""", (name, f"{name} // %", name)).fetchall()
-        free = sum(r["qty"] for r in rows if r["kind"] == "list")
-        in_decks = [{"deck": r["source"], "board": r["board"], "quantity": r["qty"]}
-                    for r in rows if r["kind"] == "deck" and r["source_id"] != for_source and r["board"] != "maybeboard"]
-        out.append({"name": name, "total": sum(r["qty"] for r in rows), "free": free, "in_decks": in_decks})
+               WHERE c.name = ? COLLATE NOCASE OR c.name LIKE ? COLLATE NOCASE OR o.name_fr = ? COLLATE NOCASE""",
+            (name, f"{name} // %", name)).fetchall()
+        used = {h for r in rows if r["kind"] == "deck" and r["linked"] for h in json.loads(r["linked"])}
+        free = 0
+        for r in rows:
+            if r["kind"] != "list":
+                continue
+            holdings = json.loads(r["holdings"]) if r["holdings"] else []
+            free += max(0, r["quantity"] - sum(1 for h in holdings if h in used))
+        decks: dict[tuple[str, str], dict[str, Any]] = {}
+        for r in rows:
+            if r["kind"] == "deck" and r["source_id"] != for_source and r["board"] != "maybeboard":
+                d = decks.setdefault((r["source"], r["board"]), {"deck": r["source"], "board": r["board"], "quantity": 0})
+                d["quantity"] += r["quantity"]
+                if r["linked_qty"]:
+                    d["linked_to_collection"] = d.get("linked_to_collection", 0) + r["linked_qty"]
+        own_decks = sum(r["quantity"] for r in rows if r["kind"] == "deck")
+        out.append({"name": name, "total": free + own_decks, "free": free, "in_decks": list(decks.values())})
     return out
 
 
@@ -113,3 +130,53 @@ def deck_stats(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         out.append({k: v for k, v in {"id": r["id"], "deck": r["name"], "stats": stats,
                                       "recent_games": games}.items() if v is not None})
     return out
+
+def shopping_list(conn: sqlite3.Connection, deck, include_basics: bool = False) -> dict[str, Any]:
+    """Cards to buy to build `deck` (analysis.Deck) without taking any card out of another deck.
+
+    Only free copies (in binders/boxes) count as available; a copy sitting in another deck is to buy, so no
+    card ever has to move between decks. Copies already in this very deck (synced deck) are owned.
+    """
+    own_source = (deck.source or {}).get("id")
+    tracked = bool(own_source) and conn.execute(
+        "SELECT 1 FROM entries WHERE source_id = ? AND linked_qty > 0 LIMIT 1", (own_source,)).fetchone() is not None
+    lines, total, owned_here = [], 0.0, 0
+    for e in deck.playable:
+        card = e.card or {}
+        if not include_basics and "Basic" in (card.get("type_line") or ""):
+            continue
+        info = availability(conn, [e.name], for_source=own_source)[0]
+        in_this_deck = 0
+        if own_source:
+            row = conn.execute(
+                "SELECT SUM(en.quantity), SUM(COALESCE(en.linked_qty, 0)) FROM entries en "
+                "JOIN cards c ON c.scryfall_id = en.scryfall_id "
+                "WHERE en.source_id = ? AND (c.name = ? COLLATE NOCASE OR c.name LIKE ? COLLATE NOCASE)",
+                (own_source, e.name, f"{e.name} // %")).fetchone()
+            # A deck that uses Mythic's collection tracking: unlinked cards are only planned, not owned.
+            in_this_deck = (row[1] or 0) if tracked else (row[0] or 0)
+        covered = min(e.quantity, in_this_deck + info["free"])
+        owned_here += covered
+        missing = e.quantity - covered
+        if missing <= 0:
+            continue
+        price = card.get("price_eur")
+        total += (price or 0) * missing
+        lines.append({k: v for k, v in {
+            "name": e.name, "name_fr": card.get("name_fr"), "quantity": missing, "price_eur": price,
+            "in_other_decks": [d["deck"] for d in info["in_decks"]] or None,
+        }.items() if v is not None})
+    lines.sort(key=lambda x: -((x.get("price_eur") or 0) * x["quantity"]))
+    text = "\n".join(f"{x['quantity']} {x['name']}" for x in lines)
+    return {
+        "cards": lines,
+        "count": sum(x["quantity"] for x in lines),
+        "total_eur": round(total, 2),
+        "covered_by_collection": owned_here,
+        "collection_tracked": tracked,
+        "text": text,
+        "note": "Une carte présente dans un autre deck est comptée à acheter (aucune carte ne passe d'un deck à l'autre). "
+                + ("" if include_basics else "Terrains de base exclus. ")
+                + "Prix : tendance Cardmarket de l'impression la moins chère. Le texte est importable dans les "
+                  "listes d'achat Cardmarket (Wants → import).",
+    }

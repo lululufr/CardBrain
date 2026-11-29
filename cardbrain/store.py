@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import sqlite3
 
 from .db import utcnow
@@ -61,10 +63,12 @@ def save_snapshot(conn: sqlite3.Connection, source_id: int, snap: Snapshot) -> N
 
     conn.execute("DELETE FROM entries WHERE source_id = ?", (source_id,))
     conn.executemany(
-        "INSERT INTO entries (source_id, board, scryfall_id, quantity, finish, condition, lang, remote_entry_id) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO entries (source_id, board, scryfall_id, quantity, finish, condition, lang, remote_entry_id, "
+        "holdings, linked, linked_qty, linked_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
-            (source_id, e.board, e.card.scryfall_id, e.quantity, e.finish, e.condition, e.lang, e.remote_entry_id)
+            (source_id, e.board, e.card.scryfall_id, e.quantity, e.finish, e.condition, e.lang, e.remote_entry_id,
+             json.dumps(e.holdings) if e.holdings else None, json.dumps(e.linked) if e.linked else None,
+             e.linked_qty or 0, e.linked_from)
             for e in snap.entries
         ],
     )

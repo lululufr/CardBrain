@@ -279,3 +279,4 @@ html.loading::before { content: ""; position: fixed; top: 0; left: 0; height: 2p
 .sheet .sheet-card img { width: 180px; border-radius: 10px; }
 @media (min-width: 700px) { .sheet { align-items: center; justify-content: center; }
   .sheet-actions { max-width: 380px; border-radius: 16px; } }
+form.inline { display: inline-block; margin: 4px 0 0 6px; }

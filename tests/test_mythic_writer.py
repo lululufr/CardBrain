@@ -56,10 +56,22 @@ async def test_session_import_status_create_add_delete(writer):
     assert deck_call[2]["commander"] == "Jace, Multiverse Architect" and deck_call[2]["privacy"] == {"type": "unlisted"}
     assert deck_call[2]["formatid"] == 6
 
+    # every new deck takes its cards from the collection (Update to Match Collection)
+    assert created["collection"] == {"linked_to_collection": True,
+                                     "pull_list_url": "https://files.example/deck-cards-summary.txt"}
+    assert any(c[0] == "PUT" and "/collection/update" in c[1] for c in calls)
+
     added = await writer.add_cards(created["url"], "2 Island")
-    assert added["added"] == 1
+    assert added["added"] == 1 and added["collection"]["linked_to_collection"]
     deleted = await writer.delete_deck(created["url"])
-    assert deleted["deleted"] and any(c[0] == "DELETE" for c in fake_mythic.STATE["calls"])
+    assert deleted["deleted"] and deleted["cards_back_in_collection"]
+    assert any(c[0] == "DELETE" and c[1].endswith("?keep_cards=true") for c in fake_mythic.STATE["calls"])
+
+    found = await writer.discover()
+    assert [d["name"] for d in found["decks"]] == ["Jace", "Nouveau"]
+    assert found["decks"][0]["url"] == "https://mythic.tools/user/5V7gN6/deck/3yHBEL"
+    assert [(x["name"], x["kind"]) for x in found["lists"]] == [("Boîte", "box"), ("Classeur", "binder")]
+    assert found["lists"][1]["url"] == "https://mythic.tools/user/5V7gN6/collection/list/4HgrEA"
 
 
 async def test_not_logged_in_is_reported(writer):
@@ -81,8 +93,21 @@ class FakeWriter:
 
     async def create_deck(self, **kw):
         self.created.append(kw)
-        return {"url": "https://mythic.tools/user/5V7gN6/deck/abc123", "deck_id": 1, "name": kw["name"],
-                "privacy": kw["privacy"], "added": 3, "failed_cards": []}
+        code = "abc123" if len(self.created) == 1 else f"new{len(self.created)}"
+        return {"url": f"https://mythic.tools/user/5V7gN6/deck/{code}", "deck_id": 1, "name": kw["name"],
+                "privacy": kw["privacy"], "added": 3, "failed_cards": [],
+                "collection": {"linked_to_collection": True, "pull_list_url": None}}
+
+    async def link_collection(self, url):
+        return {"url": url, "linked_to_collection": True, "pull_list_url": None}
+
+    async def discover(self):
+        from cardbrain.mythic.writer import parse_discovery
+
+        from .fake_mythic import COLLECTION_LISTING, DECKS_LISTING
+
+        return parse_discovery(439724, [("https://api.mythic.tools/user/decks", DECKS_LISTING),
+                                        ("https://api.mythic.tools/user/collection", COLLECTION_LISTING)])
 
     async def add_cards(self, url, text):
         self.added.append((url, text))
@@ -90,7 +115,7 @@ class FakeWriter:
 
     async def delete_deck(self, url):
         self.deleted.append(url)
-        return {"deleted": True, "url": url}
+        return {"deleted": True, "url": url, "cards_back_in_collection": True}
 
     async def status(self):
         return {"connected": True, "username": "lululufr"}
@@ -179,3 +204,65 @@ async def test_mcp_tools_preview_first_and_require_write_scope(svc, db):
         assert done["done"]["url"].endswith("/abc123") and len(fake.created) == 1
         status = call(read, "mythic_status", {})
         assert status["connected"] and status["can_write"] is False and status["recent_changes"]
+
+
+async def test_ops_update_deck_rebuilds_and_returns_cards(db, svc):
+    fake = FakeWriter()
+    ops = MythicOps(db, fake, svc.analyzer, svc.sync)
+    with db.tx() as conn:
+        d = drafts.save(conn, name="Mon deck", commander="Jace, Test",
+                        decklist="Commander\n1 Jace, Test\nDeck\n1 Sol Ring\n2 Island")
+    first = await ops.push_draft(d["id"], privacy="private")
+    with pytest.raises(MythicError, match="déjà dans Mythic"):
+        await ops.push_draft(d["id"])
+    with db.tx() as conn:
+        drafts.save(conn, name="Mon deck", commander="Jace, Test", draft_id=d["id"],
+                    decklist="Commander\n1 Jace, Test\nDeck\n1 Sol Ring\n1 Island\n1 Goblin Guide")
+    preview = await ops.preview_update(d["id"])
+    assert preview["ready"] and preview["privacy"] == "private"
+    assert preview["added"] == ["1 Goblin Guide (main)"] and preview["removed"] == ["1 Island (main)"]
+    done = await ops.update_deck(d["id"])
+    assert fake.deleted == [first["url"]] and done["url"] != first["url"] and done["cards_back_in_collection"]
+    assert fake.created[1]["privacy"] == "private" and "1 Goblin Guide" in fake.created[1]["cards_text"]
+    with db.tx() as conn:
+        assert drafts.get(conn, d["id"])["mythic_url"] == done["url"]
+        urls = {r[0] for r in conn.execute("SELECT url FROM sources")}
+    assert done["url"] in urls and first["url"] not in urls
+    # the rebuilt deck is still recognised as CardBrain's (it can be deleted or updated again)
+    assert (await ops.delete_deck(done["url"]))["deleted"]
+
+
+async def test_ops_discovery_adds_new_sources_and_respects_removals(db, svc):
+    ops = MythicOps(db, FakeWriter(), svc.analyzer, svc.sync)
+    found = await ops.discover()
+    assert {x["name"] for x in found["new"]} == {"Jace", "Nouveau", "Classeur", "Boîte"} and "added" not in found
+    ops.ignore_source("https://mythic.tools/user/5V7gN6/collection/list/4HgrEA")
+    applied = await ops.discover(apply=True)
+    assert applied["added"] == 3 and applied["ignored"] == ["Classeur"] and ops.discovery_auto
+    again = await ops.discover(apply=True)
+    assert again["new"] == [] and again["already_tracked"] == 3
+
+
+async def test_admin_pages_for_collection_features(db, svc):
+    from starlette.testclient import TestClient
+
+    from cardbrain.admin import build_admin_app
+
+    svc.mythic = MythicOps(db, FakeWriter(), svc.analyzer, svc.sync)
+    with db.tx() as conn:
+        d = drafts.save(conn, name="Mon deck", commander="Jace, Test", decklist="Commander\n1 Jace, Test\nDeck\n1 Sol Ring")
+    await svc.mythic.push_draft(d["id"])
+    with db.tx() as conn:
+        drafts.save(conn, name="Mon deck", commander="Jace, Test", draft_id=d["id"],
+                    decklist="Commander\n1 Jace, Test\nDeck\n1 Sol Ring\n1 Black Lotus")
+    with TestClient(build_admin_app(svc), base_url="https://admin.example.internal") as client:
+        home = client.get("/").text
+        assert "Trouver tous mes decks et classeurs" in home
+        csrf = client.cookies["cb_csrf"]
+        page = client.get(f"/drafts/{d['id']}").text
+        assert "Mettre à jour dans Mythic Tools" in page and "1 Black Lotus (main)" in page
+        assert "À acheter" in page and "Copier la liste d'achat" in page
+        done = client.post(f"/drafts/{d['id']}/mythic/update", data={"csrf": csrf})
+        assert "Deck mis à jour dans Mythic Tools" in done.text
+        found = client.post("/discover", data={"csrf": csrf})
+        assert "ajouté(s)" in found.text and "Classeur" in found.text

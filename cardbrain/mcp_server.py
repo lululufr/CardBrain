@@ -55,10 +55,19 @@ first turns), compare_with_edhrec, suggest_upgrades (owned swaps first, then pur
 suggest_commanders (which commanders the collection already supports best).
 Always save_draft the decks you build: the user sees them in the CardBrain app and can practice with them.
 Writing to Mythic Tools: mythic_create_deck turns a draft into a real Mythic deck, mythic_add_cards adds cards to
-an existing deck. Both need the user's go-ahead: call them with confirm=false, show the preview, and only call
-again with confirm=true after the user says yes. mythic_status tells whether the Mythic session is connected.
+an existing deck, mythic_update_deck applies an edited draft (removals included) to the deck CardBrain created
+from it, mythic_delete_deck deletes one. Every write needs the user's go-ahead: call with confirm=false, show the
+preview, and only call again with confirm=true after the user says yes. mythic_status tells whether the Mythic
+session is connected.
+The collection is physical: a card put in a deck leaves its binder. New and updated decks take their cards from
+free copies in the user's boxes/binders (Mythic "collection status"); a card already in another deck is never
+moved: it is to buy (shopping_list gives the list with prices, ready for Cardmarket). Deleting or rebuilding a
+deck puts its cards back in the box/binder they came from. mythic_link_collection does the same linking for an
+existing deck. mythic_discover finds every deck and binder of the account (private ones too) so the user never
+has to paste links.
 
-Collection management: plan_deck_build tells where to take each card (binders, other decks, to buy);
+Collection management: shopping_list = what to buy for a deck (other decks' copies count as to buy);
+plan_deck_build tells where to take each card (binders, other decks, to buy);
 card_availability shows free vs. committed copies; deck_changes / collection_changes show what changed in
 Mythic Tools between syncs; deck_game_stats gives wins/losses recorded in Mythic.
 Wishlist: wishlist_add the cards you recommend buying (with a target price when relevant): the user is notified
@@ -419,6 +428,22 @@ def build_public_app(svc: Services) -> Starlette:
         """Delete a saved draft (only when the user asks)."""
         return {"deleted": await q(drafts.delete, draft_id)}
 
+    @server.tool(annotations=READ_ONLY_EXTERNAL)
+    async def shopping_list(
+        deck: Annotated[str | None, Field(description="A synced deck")] = None,
+        draft_id: Annotated[int | None, Field(description="Or a saved draft")] = None,
+        decklist: Annotated[str | None, Field(description="Or a decklist text")] = None,
+        commander: Annotated[str | None, Field(description="Commander for a decklist")] = None,
+        include_basics: bool = False,
+    ) -> dict[str, Any]:
+        """Cards to buy to build a deck, with prices and total, ready to paste into Cardmarket. Only free copies in
+        binders/boxes count as owned: a card sitting in another deck is to buy (the user never moves cards
+        between decks)."""
+        loaded = await load_deck(deck, decklist, commander, "commander", draft_id)
+        if loaded is None:
+            return {"error": DECK_HELP}
+        return await q(collection.shopping_list, loaded, include_basics)
+
     # --- writing to Mythic Tools ----------------------------------------------------------------------
 
     def can_write() -> bool:
@@ -468,9 +493,10 @@ def build_public_app(svc: Services) -> Starlette:
         decklist: Annotated[str, Field(description="Cards to add, one '1 Card Name' per line; 'Sideboard' / 'Maybeboard' lines switch board")],
         confirm: Annotated[bool, Field(description="False = preview only. True only after the user approved")] = False,
     ) -> dict[str, Any]:
-        """Add cards to an existing deck in Mythic Tools (main deck, sideboard or maybeboard). Preview first
-        (confirm=false), then confirm=true once the user agrees. Mythic's import only adds cards: removals must
-        still be done in Mythic Tools for now."""
+        """Add cards to an existing deck in Mythic Tools (main deck, sideboard or maybeboard), taken from free
+        copies in the user's binders when there are some. Preview first (confirm=false), then confirm=true once
+        the user agrees. To remove cards from a deck CardBrain created, edit its draft and use
+        mythic_update_deck."""
         try:
             if not confirm:
                 return {"preview": await svc.mythic.preview_add(deck, decklist),
@@ -481,17 +507,69 @@ def build_public_app(svc: Services) -> Starlette:
         except MythicError as exc:
             return _err(exc)
 
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False,
+                                             openWorldHint=True))
+    async def mythic_update_deck(
+        draft_id: Annotated[int, Field(description="Draft already created in Mythic with mythic_create_deck, edited since (save_draft with its draft_id)")],
+        confirm: Annotated[bool, Field(description="False = preview (cards added/removed). True only after the user approved")] = False,
+    ) -> dict[str, Any]:
+        """Apply an edited draft to its Mythic Tools deck, removals included. Mythic cannot remove cards by
+        import, so the deck is deleted with its cards returned to their boxes/binders, then recreated from the
+        draft and linked to the collection again: its link changes and the games recorded on it in Mythic are
+        lost (say so in the preview). Only for decks CardBrain created."""
+        try:
+            if not confirm:
+                return {"preview": await svc.mythic.preview_update(draft_id),
+                        "next": "Montre les ajouts/retraits à l'utilisateur et rappelle l'outil avec confirm=true s'il valide."}
+            if not can_write():
+                return NO_WRITE
+            return {"done": await svc.mythic.update_deck(draft_id)}
+        except MythicError as exc:
+            return _err(exc)
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+    async def mythic_link_collection(
+        deck: Annotated[str, Field(description="Synced deck name/id, or a Mythic Tools deck URL")],
+        confirm: Annotated[bool, Field(description="False = explain only. True after the user agreed")] = False,
+    ) -> dict[str, Any]:
+        """Take the cards of an existing deck from the user's collection in Mythic ("Update to Match
+        Collection"): every card of the deck not linked yet is linked to a free copy (any printing) from a
+        box/binder, which then counts as being in the deck. Cards with no free copy stay unowned (to buy)."""
+        if not confirm:
+            return {"preview": {"action": "link_collection", "deck": deck,
+                                "effect": "Les cartes du deck non reliées sont prises dans les classeurs (exemplaires libres, "
+                                          "n'importe quelle impression). Les cartes des autres decks ne bougent pas."}}
+        if not can_write():
+            return NO_WRITE
+        try:
+            return {"done": await svc.mythic.link_collection(deck)}
+        except MythicError as exc:
+            return _err(exc)
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+    async def mythic_discover(
+        add: Annotated[bool, Field(description="False = list what is not synced yet. True = add it all to CardBrain and sync")] = False,
+    ) -> dict[str, Any]:
+        """Find every deck and box/binder of the user's Mythic Tools account (private ones included) that
+        CardBrain does not sync yet. With add=true they are added and synced, and the discovery then runs every
+        day. Sources the user removed from CardBrain are not added back. Changes nothing in Mythic Tools."""
+        try:
+            return await svc.mythic.discover(apply=add)
+        except MythicError as exc:
+            return _err(exc)
+
     @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True,
                                              openWorldHint=True))
     async def mythic_delete_deck(
         deck_url: Annotated[str, Field(description="Mythic Tools URL of a deck that CardBrain created")],
         confirm: Annotated[bool, Field(description="Must be True, after the user explicitly asked to delete it")] = False,
     ) -> dict[str, Any]:
-        """Permanently delete a deck that CardBrain created in Mythic Tools (never any other deck). Cards stay in
-        the collection. Only when the user explicitly asks."""
+        """Permanently delete a deck that CardBrain created in Mythic Tools (never any other deck). Its cards go
+        back to the box/binder they came from. Only when the user explicitly asks."""
         if not confirm:
             return {"preview": {"action": "delete_deck", "deck_url": deck_url,
-                                "warning": "Suppression définitive dans Mythic Tools (les cartes restent dans la collection)."}}
+                                "warning": "Suppression définitive dans Mythic Tools ; les cartes retournent dans leurs "
+                                           "boîtes et classeurs d'origine."}}
         if not can_write():
             return NO_WRITE
         try:

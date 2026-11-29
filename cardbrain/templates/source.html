@@ -25,7 +25,32 @@
     <form method="post" action="/sources/{{ src.id }}/sync"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary small">Synchroniser</button></form>
     <form method="post" action="/sources/{{ src.id }}/delete" data-confirm="Retirer ce deck de CardBrain ? (rien n'est supprimé dans Mythic Tools)"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger small">Retirer</button></form>
   </div>
+  {% if linked and linked.total %}
+  <p class="small mt10">Relié à la collection : <strong class="{{ 'up' if linked.linked >= linked.total }}">{{ linked.linked }}/{{ linked.total }}</strong> cartes
+    {% if can_write and linked.linked < linked.total %}
+    <form method="post" action="/sources/{{ src.id }}/link" class="inline" data-confirm="Prendre dans tes classeurs les cartes libres qui manquent à ce deck (Update to Match Collection dans Mythic) ?">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary small">Prendre les cartes dans mes classeurs</button></form>
+    {% endif %}</p>
+  {% endif %}
 </section>
+
+{% if shopping and shopping.cards %}
+<section class="block">
+  <h2>À acheter · {{ shopping.count }} carte{{ "s" if shopping.count != 1 }} · {{ shopping.total_eur|eur }}</h2>
+  <div class="rows">
+    {% for c in shopping.cards %}
+    <div class="row no-thumb">
+      <span class="minw0"><span class="name">{% if c.quantity > 1 %}<span class="qty">{{ c.quantity }}×</span> {% endif %}{{ c.name_fr or c.name }}</span>
+        <span class="sub">{% if c.in_other_decks %}déjà dans {{ c.in_other_decks|join(", ") }}{% endif %}</span></span>
+      <span class="right">{{ c.price_eur|eur }}</span>
+    </div>
+    {% endfor %}
+  </div>
+  <pre id="shopping" class="mt10 small">{{ shopping.text }}</pre>
+  <div class="actions"><button type="button" class="secondary small" data-copy="#shopping">Copier la liste d'achat</button></div>
+  <p class="hint">Cartes de ce deck non reliées à ta collection et sans exemplaire libre dans tes classeurs. {{ shopping.note }}</p>
+</section>
+{% endif %}
 
 {% if a %}
 <section class="block">
