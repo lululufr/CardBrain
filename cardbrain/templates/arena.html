@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}MTG Arena · {{ title }} · CardBrain{% endblock %}
+{% block content %}
+<section class="block">
+  <h1>{{ title }} · MTG Arena</h1>
+  <div class="meta">
+    {% if arena.format %}<span>{{ arena.format }}</span>{% endif %}
+    <span>{{ arena.count }} cartes importables</span>
+    {% if arena.missing_count %}<span class="down">{{ arena.missing_count }} absente{{ "s" if arena.missing_count > 1 }} d'Arena</span>{% endif %}
+  </div>
+  <pre id="arena" class="mt10 small">{{ arena.text }}</pre>
+  <div class="actions">
+    <button type="button" class="small" data-copy="#arena">Copier pour MTG Arena</button>
+    <a class="button secondary small" href="{{ back_url }}">Retour</a>
+  </div>
+  {% for n in arena.notes %}<p class="hint">{{ n }}</p>{% endfor %}
+</section>
+
+{% if arena.missing %}
+<h2 class="section-title">Pas sur Arena</h2>
+<div class="rows">
+  {% for m in arena.missing %}
+  <div class="row no-thumb">
+    <span class="minw0"><span class="name">{% if m.quantity > 1 %}<span class="qty">{{ m.quantity }}×</span> {% endif %}{{ m.name_fr or m.name }}</span>
+      <span class="sub">{{ m.name if m.name_fr else "" }}{% if m.board == "commander" %} · commandant{% endif %}</span></span>
+  </div>
+  {% endfor %}
+</div>
+<p class="hint">Demande à Claude des remplaçants disponibles sur Arena (outil arena_export).</p>
+{% endif %}
+
+{% if arena.warnings %}
+<h2 class="section-title">À vérifier</h2>
+<ul class="small">{% for w in arena.warnings %}<li>{{ w }}</li>{% endfor %}</ul>
+{% endif %}
+{% endblock %}

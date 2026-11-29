@@ -44,6 +44,9 @@ BY_ORACLE = {c["oracle_id"]: c for c in CARDS.values()}
 BY_ID = {c["id"]: c for c in CARDS.values()}
 # Oracle ids Scryfall "does not know" (like some Mythic special printings): only findable by printing id.
 UNKNOWN_ORACLES = {"o-goblin"}
+# MTG Arena: cards absent from Arena, and Historic Brawl legality overrides.
+NOT_ON_ARENA = {"o-solring", "o-lotus"}
+ARENA_BRAWL = {"o-geddon": "banned"}
 # Per-printing EUR price overrides, to simulate price moves between two snapshots.
 PRICES: dict[str, float] = {}
 FRENCH = {"o-solring": {"printed_name": "Anneau solaire", "printed_type_line": "Artefact",
@@ -86,6 +89,15 @@ def handler(request: httpx.Request) -> httpx.Response:
                 if oid not in FRENCH:
                     return httpx.Response(404, json={"details": "No cards found"})
                 return httpx.Response(200, json={"total_cards": 1, "data": [{**BY_ORACLE[oid], "lang": "fr", **FRENCH[oid]}]})
+            if q.startswith("game:arena"):
+                import re as _re
+
+                wanted = _re.findall(r"oracleid:([\w-]+)", q)
+                cards = [{**BY_ORACLE[o], "legalities": {**BY_ORACLE[o]["legalities"], "brawl": ARENA_BRAWL.get(o, "legal")}}
+                         for o in wanted if o in BY_ORACLE and o not in NOT_ON_ARENA]
+                if not cards:
+                    return httpx.Response(404, json={"details": "No cards found"})
+                return httpx.Response(200, json={"total_cards": len(cards), "has_more": False, "data": cards})
             if q.startswith("otag:"):
                 tag = q.split()[0][5:]
                 cards = [BY_ORACLE[o] for o in TAGS.get(tag, [])]

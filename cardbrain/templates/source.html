@@ -20,6 +20,7 @@
   </div>
   <div class="actions">
     <a class="button small" href="/practice/source/{{ src.id }}">S'entraîner</a>
+    {% if src.kind == "deck" %}<a class="button secondary small" href="/arena/source/{{ src.id }}">MTG Arena</a>{% endif %}
     <a class="button secondary small" href="{{ src.url }}" target="_blank" rel="noreferrer noopener">Ouvrir dans Mythic</a>
     <a class="button secondary small" href="/library?q={{ ('deck:\"' ~ src.name ~ '\"')|urlencode }}">Chercher dedans</a>
     <form method="post" action="/sources/{{ src.id }}/sync"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary small">Synchroniser</button></form>

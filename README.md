@@ -50,6 +50,7 @@ Pont auto-hébergé entre **Mythic Tools** (tes decks et classeurs Magic) et **C
 | `mythic_link_collection` | Prend dans tes classeurs les cartes libres qui manquent à un deck existant |
 | `mythic_discover` | Trouve tous tes decks et classeurs (même privés) et les ajoute, plus besoin de coller les liens |
 | `mythic_delete_deck` | Supprime un deck que CardBrain a lui-même créé (jamais un autre) ; ses cartes retournent dans leurs classeurs |
+| `arena_export` | Texte d'import MTG Arena d'un deck (Brawl historique pour un Commander), cartes absentes d'Arena mises de côté |
 | `shopping_list` | Cartes à acheter pour un deck, avec prix et total, prête à coller dans Cardmarket |
 | `price_report` | Valeur de la collection dans le temps, plus fortes hausses / baisses (pondérées par tes quantités, foil compris), cartes les plus chères, valeur qui dort dans les classeurs |
 | `price_history` | Historique quotidien du prix de chaque impression possédée d'une carte |

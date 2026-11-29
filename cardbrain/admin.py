@@ -17,8 +17,9 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
-from . import alerts, collection, drafts, library, prices, store, updates
+from . import alerts, arena, collection, drafts, library, prices, store, updates
 from .config import Settings
+from .external.http import ExternalError
 from .db import Database, utcnow
 from .mythic.links import InvalidLinkError, parse_link
 from .mythic.writer import EXPORT_SNIPPET, MythicError
@@ -390,22 +391,34 @@ def build_admin_app(svc: Services) -> FastAPI:
             drafts.delete(conn, draft_id)
         return back("/", ok="Brouillon supprimé.")
 
-    @app.get("/practice/{kind}/{ref_id}", response_class=HTMLResponse)
-    async def practice_page(request: Request, kind: str, ref_id: int):
+    async def _deck_for(kind: str, ref_id: int):
         if kind == "draft":
             with db.tx() as conn:
                 draft = drafts.get(conn, ref_id)
             if not draft:
                 raise HTTPException(404)
-            deck = await svc.analyzer.from_text(draft["decklist"], commander=draft["commander"])
-            title = draft["name"]
-        elif kind == "source":
+            return await svc.analyzer.from_text(draft["decklist"], commander=draft["commander"]), draft["name"]
+        if kind == "source":
             deck = await svc.analyzer.from_source(ref_id)
             if deck is None:
                 raise HTTPException(404)
-            title = deck.source["name"]
-        else:
-            raise HTTPException(404)
+            return deck, deck.source["name"]
+        raise HTTPException(404)
+
+    @app.get("/arena/{kind}/{ref_id}", response_class=HTMLResponse)
+    async def arena_page(request: Request, kind: str, ref_id: int):
+        deck, title = await _deck_for(kind, ref_id)
+        try:
+            result = await arena.export(svc.scryfall, deck)
+        except ExternalError as exc:
+            return render(request, "message.html", title="MTG Arena",
+                          message=f"Scryfall est injoignable, réessaie dans un instant ({exc}).")
+        back_url = f"/drafts/{ref_id}" if kind == "draft" else f"/sources/{ref_id}"
+        return render(request, "arena.html", title=title, arena=result, back_url=back_url)
+
+    @app.get("/practice/{kind}/{ref_id}", response_class=HTMLResponse)
+    async def practice_page(request: Request, kind: str, ref_id: int):
+        deck, title = await _deck_for(kind, ref_id)
 
         def card(e):
             c = e.card or {}

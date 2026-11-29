@@ -15,7 +15,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from . import alerts, collection, deckservices, drafts, library, prices
+from . import alerts, arena, collection, deckservices, drafts, library, prices
 from .analysis import ownership, tags_by_oracle
 from .external.http import ExternalError
 from .external.scryfall import TAGS, upsert_oracle_cards
@@ -66,6 +66,7 @@ deck puts its cards back in the box/binder they came from. mythic_link_collectio
 existing deck. mythic_discover finds every deck and binder of the account (private ones too) so the user never
 has to paste links.
 
+MTG Arena: arena_export gives Arena's import text for a deck/draft and lists cards missing from Arena.
 Collection management: shopping_list = what to buy for a deck (other decks' copies count as to buy);
 plan_deck_build tells where to take each card (binders, other decks, to buy);
 card_availability shows free vs. committed copies; deck_changes / collection_changes show what changed in
@@ -443,6 +444,26 @@ def build_public_app(svc: Services) -> Starlette:
         if loaded is None:
             return {"error": DECK_HELP}
         return await q(collection.shopping_list, loaded, include_basics)
+
+    @server.tool(annotations=READ_ONLY_EXTERNAL)
+    async def arena_export(
+        deck: Annotated[str | None, Field(description="A synced deck")] = None,
+        draft_id: Annotated[int | None, Field(description="Or a saved draft")] = None,
+        decklist: Annotated[str | None, Field(description="Or a decklist text")] = None,
+        commander: Annotated[str | None, Field(description="Commander for a decklist")] = None,
+        include_missing: Annotated[bool, Field(description="Keep cards that are not on Arena in the text")] = False,
+    ) -> dict[str, Any]:
+        """Import text for MTG Arena (Decks → Import), checked against Scryfall: cards that do not exist on Arena
+        are set aside in `missing` (suggest Arena replacements, e.g. with scryfall_search 'game:arena ...'),
+        Historic Brawl bans are in `warnings`. A Commander deck is played as Historic Brawl on Arena. Give the
+        user the text in a code block so they can copy it."""
+        loaded = await load_deck(deck, decklist, commander, "commander", draft_id)
+        if loaded is None:
+            return {"error": DECK_HELP}
+        try:
+            return await arena.export(svc.scryfall, loaded, include_missing)
+        except ExternalError as exc:
+            return {"error": f"Scryfall injoignable : {exc}"}
 
     # --- writing to Mythic Tools ----------------------------------------------------------------------
 

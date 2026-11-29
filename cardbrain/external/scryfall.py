@@ -194,6 +194,30 @@ class Scryfall:
             pages += 1
         return ids
 
+    async def arena_cards(self, oracle_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """oracle_id -> {"name": name on Arena, "brawl": Historic Brawl legality} for cards that exist on Arena."""
+        from ..arena import arena_name
+
+        out: dict[str, dict[str, Any]] = {}
+        ids = sorted({o for o in oracle_ids if o})
+        for i in range(0, len(ids), 25):
+            chunk = ids[i:i + 25]
+            url: str | None = f"{API}/cards/search"
+            params: dict[str, Any] | None = {
+                "q": "game:arena (" + " or ".join(f"oracleid:{o}" for o in chunk) + ")", "unique": "cards"}
+            while url:
+                try:
+                    data = await self.http.get_json(url, params=params, ttl=24 * 3600)
+                except NotFoundError:
+                    break
+                for card in data.get("data", []):
+                    oid = card.get("oracle_id") or ((card.get("card_faces") or [{}])[0].get("oracle_id"))
+                    if oid:
+                        out[oid] = {"name": arena_name(card), "brawl": (card.get("legalities") or {}).get("brawl")}
+                url = data.get("next_page") if data.get("has_more") else None
+                params = None
+        return out
+
     async def collection(self, identifiers: list[dict[str, str]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Fetch up to any number of cards (batched by 75). Returns (normalized cards, not_found identifiers)."""
         found: list[dict[str, Any]] = []
