@@ -138,6 +138,7 @@ async function openCardSheet(url) {
     el.dataset.card = "1";
     el.innerHTML = `<div class="sheet-panel" role="dialog" aria-modal="true" tabindex="-1">${html}` +
       `<button type="button" class="secondary sheet-close">Fermer</button></div>`;
+    $$("img[loading=lazy]", el).forEach((img) => { img.loading = "eager"; });   // visible at once
     el.addEventListener("click", (e) => {
       if (e.target === el || e.target.closest(".sheet-close")) closeCardSheet();
     });
@@ -263,6 +264,11 @@ function initThumbs(root) {
     img.dataset.watched = "1";
     if (img.complete && img.naturalWidth === 0 && img.getAttribute("src")) fallback(img);
     else img.addEventListener("error", () => fallback(img), { once: true });
+  });
+  // Full card picture in a card sheet or expanded row: no empty gap when it fails.
+  $$("img.card-img", root).forEach((img) => {
+    if (img.complete && img.naturalWidth === 0) img.remove();
+    else img.addEventListener("error", () => img.remove(), { once: true });
   });
 }
 

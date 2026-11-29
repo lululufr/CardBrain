@@ -85,3 +85,48 @@ def test_system_update_request_and_status(settings, svc):
         assert "Opération en cours" in page.text and "disabled" in page.text
         client.post("/system/update", data={"csrf": client.cookies["cb_csrf"], "action": "anything"})
         assert (settings.data_dir / "update-request").read_text() == "update"
+
+
+def test_placeholder_color():
+    from cardbrain.admin import placeholder_color
+
+    assert placeholder_color("U") == "u" and placeholder_color("ur") == "m"
+    assert placeholder_color("") == "c" and placeholder_color(None) == "c"
+
+
+async def test_card_sheet_back_links_and_actions_menu(svc, db):
+    from cardbrain import prices, store
+    from cardbrain.mythic.links import parse_link
+
+    from .conftest import DECK_URL, LIST_URL
+
+    with db.tx() as conn:
+        store.add_source(conn, parse_link(DECK_URL))
+        store.add_source(conn, parse_link(LIST_URL))
+    await svc.sync.run(trigger="test")
+    with TestClient(build_admin_app(svc), base_url="https://admin.example.internal") as client:
+        deck = client.get("/sources/1").text
+        # Card rows open the in-app card sheet instead of the raw picture in a new tab.
+        assert 'href="/cards/o-solring" data-sheet' in deck and 'compact" href="https://cards.scryfall.io' not in deck
+        assert 'data-ph="u"' in deck  # Island: tinted fallback if its picture fails to load
+        assert 'class="back" href="/"' in deck and '<details class="menu">' in deck
+        assert 'class="brand"' in client.get("/").text and 'class="back"' not in client.get("/").text
+
+        sheet = client.get("/cards/o-iter", params={"partial": "sheet"}).text
+        assert "<html" not in sheet and "Itération expressive" in sheet and "Classeur" in sheet
+        assert 'class="price-chart" data-oracle="o-iter"' in sheet
+        page = client.get("/cards/o-iter").text
+        assert "<html" in page and 'class="back" href="/library"' in page
+        assert client.get("/cards/unknown").status_code == 404
+
+        # Not owned (known from Scryfall through a draft): still a sheet, flagged as missing.
+        client.post("/drafts", data={"csrf": client.cookies["cb_csrf"], "name": "Test",
+                                     "decklist": "1 Swords to Plowshares\n1 Sol Ring"})
+        draft = client.get("/drafts/1").text
+        assert 'href="/cards/o-stp" data-sheet' in draft and 'class="field-row wrap mt10"' in draft
+        stp = client.get("/cards/o-stp", params={"partial": "sheet"}).text
+        assert "pas dans ta collection" in stp and "price-chart" not in stp
+
+    with db.tx() as conn:  # the UI-only fields stay out of the MCP price tools
+        assert all("oracle_id" not in c and "colors" not in c for c in prices.most_valuable(conn))
+        assert all(c.get("oracle_id") for c in prices.most_valuable(conn, images=True))
