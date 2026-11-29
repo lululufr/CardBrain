@@ -1,10 +1,11 @@
 {% extends "base.html" %}
+{% from "_ui.html" import thumb, card_row %}
 {% block title %}{{ src.name }} · CardBrain{% endblock %}
 {% block content %}
 {% set a = analysis %}
 <section class="block">
   <div class="hero">
-    {% if commander_img %}<img src="{{ commander_img|thumb }}" alt="" loading="lazy">{% else %}<span class="thumb"></span>{% endif %}
+    {{ thumb(commander_img, (src.deck.colors if src.deck else ""), src.name) }}
     <div class="minw0">
       <h1>{{ src.name }}</h1>
       <div class="meta">
@@ -21,10 +22,16 @@
   <div class="actions">
     <a class="button small" href="/practice/source/{{ src.id }}">S'entraîner</a>
     {% if src.kind == "deck" %}<a class="button secondary small" href="/arena/source/{{ src.id }}">MTG Arena</a>{% endif %}
-    <a class="button secondary small" href="{{ src.url }}" target="_blank" rel="noreferrer noopener">Ouvrir dans Mythic</a>
-    <a class="button secondary small" href="/library?q={{ ('deck:\"' ~ src.name ~ '\"')|urlencode }}">Chercher dedans</a>
-    <form method="post" action="/sources/{{ src.id }}/sync"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary small">Synchroniser</button></form>
-    <form method="post" action="/sources/{{ src.id }}/delete" data-confirm="Retirer ce deck de CardBrain ? (rien n'est supprimé dans Mythic Tools)"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger small">Retirer</button></form>
+    <details class="menu">
+      <summary class="button secondary small" aria-label="Plus d'actions">⋯</summary>
+      <div class="menu-list">
+        <a href="{{ src.url }}" target="_blank" rel="noreferrer noopener">Ouvrir dans Mythic</a>
+        <a href="/library?q={{ ('deck:\"' ~ src.name ~ '\"')|urlencode }}">Chercher dedans</a>
+        <form method="post" action="/sources/{{ src.id }}/sync"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Synchroniser</button></form>
+        <hr>
+        <form method="post" action="/sources/{{ src.id }}/delete" data-confirm="Retirer ce deck de CardBrain ? (rien n'est supprimé dans Mythic Tools)"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">Retirer de CardBrain</button></form>
+      </div>
+    </details>
   </div>
   {% if linked and linked.total %}
   <p class="small mt10">Relié à la collection : <strong class="{{ 'up' if linked.linked >= linked.total }}">{{ linked.linked }}/{{ linked.total }}</strong> cartes
@@ -115,11 +122,11 @@
   {% for type, cards in groups.items() %}
   <div class="group-title">{{ type|type_fr }} · {{ cards|sum(attribute="quantity") }}</div>
   {% for c in cards %}
-  <a class="row compact" {% if c.image_url %}href="{{ c.image_url }}" target="_blank" rel="noreferrer noopener"{% endif %}>
-    {% if c.image_url %}<img class="thumb" src="{{ c.image_url|thumb }}" alt="" loading="lazy">{% else %}<span class="thumb"></span>{% endif %}
+  {% call card_row(c.oracle_id, "row compact") %}
+    {{ thumb(c.image_url, c.colors, c.name_fr or c.name) }}
     <span class="minw0"><span class="name">{% if c.quantity > 1 %}<span class="qty">{{ c.quantity }}×</span> {% endif %}{{ c.name_fr or c.name }}{% if c.foil %} <span class="pill">foil</span>{% endif %}</span></span>
     <span class="right">{{ c.mana_cost|mana }}</span>
-  </a>
+  {% endcall %}
   {% endfor %}
   {% endfor %}
 </div>

@@ -44,7 +44,7 @@ def value_series(conn: sqlite3.Connection, days: int = 90) -> list[dict[str, Any
 
 def _owned_prices(conn: sqlite3.Connection, day: str) -> list[sqlite3.Row]:
     return conn.execute(f"""
-        SELECT c.scryfall_id, c.oracle_id, c.name, COALESCE(o.name_fr, CASE WHEN c.lang = 'fr' THEN c.printed_name END) AS name_fr,
+        SELECT c.scryfall_id, c.oracle_id, c.color_identity, c.name, COALESCE(o.name_fr, CASE WHEN c.lang = 'fr' THEN c.printed_name END) AS name_fr,
                c.set_code, c.collector_number, COALESCE(o.image_fr, c.image_url, o.image_url) AS image_url, e.finish,
                SUM(e.quantity) AS quantity, {UNIT_PRICE_SQL} AS price,
                GROUP_CONCAT(DISTINCT COALESCE(s.name, s.url)) AS sources,
@@ -63,9 +63,17 @@ def _card(r: sqlite3.Row, **extra: Any) -> dict[str, Any]:
         "name": r["name"], "name_fr": r["name_fr"] if r["name_fr"] and r["name_fr"] != r["name"] else None,
         "set": r["set_code"], "number": r["collector_number"],
         "foil": True if r["finish"] in ("foil", "etched") else None, "quantity": r["quantity"],
-        "where": r["sources"], "image_url": r["image_url"], **extra,
+        "where": r["sources"], "image_url": r["image_url"],
+        # Admin UI only (card sheet link, colored placeholder): dropped by _without_ui for the MCP tools.
+        "oracle_id": r["oracle_id"], "colors": r["color_identity"], **extra,
     }
     return {k: v for k, v in out.items() if v is not None}
+
+
+def _without_ui(card: dict[str, Any]) -> dict[str, Any]:
+    for key in ("image_url", "oracle_id", "colors"):
+        card.pop(key, None)
+    return card
 
 
 def _series_for(conn: sqlite3.Connection, scryfall_id: str, foil: bool, since: str) -> list[float]:
@@ -100,7 +108,7 @@ def movers(conn: sqlite3.Connection, days: int = 7, limit: int = 10, min_price: 
         if images:
             card["series"] = _series_for(conn, r["scryfall_id"], bool(card.get("foil")), ref)
         else:
-            card.pop("image_url", None)
+            _without_ui(card)
         return card
     gainers = sorted((c for c in changes if c[0] > 0), key=lambda c: -c[0])[:limit]
     losers = sorted((c for c in changes if c[0] < 0), key=lambda c: c[0])[:limit]
@@ -121,7 +129,7 @@ def most_valuable(conn: sqlite3.Connection, limit: int = 15, binder_only: bool =
         card = _card(r, unit_eur=round(r["price"], 2), total_eur=round(r["price"] * r["quantity"], 2),
                      in_deck=bool(r["in_deck"]) or None)
         if not images:
-            card.pop("image_url", None)
+            _without_ui(card)
         out.append(card)
     return out
 

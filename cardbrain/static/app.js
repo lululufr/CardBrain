@@ -104,6 +104,8 @@ document.addEventListener("click", (e) => {
   const path = new URL(a.href).pathname;
   if (path.startsWith("/static/") || path.startsWith("/api/") || path === "/sw.js") return;
   e.preventDefault();
+  if (a.dataset.sheet !== undefined) { openCardSheet(a.href); return; }
+  closeCardSheet({ silent: true });
   navigate(a.href);
 });
 
@@ -115,7 +117,67 @@ document.addEventListener("submit", (e) => {
   submitForm(form, e.submitter);
 });
 
-window.addEventListener("popstate", () => navigate(location.href, { push: false }));
+window.addEventListener("popstate", () => {
+  if ($(".sheet[data-card]")) { closeCardSheet({ silent: true }); return; }   // back gesture closes the sheet
+  navigate(location.href, { push: false });
+});
+
+/* ---------------------------------------------------------------- card sheet */
+
+async function openCardSheet(url) {
+  progress.start();
+  try {
+    const partial = new URL(url);
+    partial.searchParams.set("partial", "sheet");
+    const resp = await fetch(partial, { credentials: "same-origin" });
+    if (!resp.ok) throw new Error(resp.status);
+    const html = await resp.text();
+    closeCardSheet({ silent: true });
+    const el = document.createElement("div");
+    el.className = "sheet";
+    el.dataset.card = "1";
+    el.innerHTML = `<div class="sheet-panel" role="dialog" aria-modal="true" tabindex="-1">${html}` +
+      `<button type="button" class="secondary sheet-close">Fermer</button></div>`;
+    el.addEventListener("click", (e) => {
+      if (e.target === el || e.target.closest(".sheet-close")) closeCardSheet();
+    });
+    document.body.append(el);
+    document.documentElement.classList.add("sheet-open");
+    $(".sheet-panel", el).focus({ preventScroll: true });
+    history.pushState({ sheet: 1 }, "", location.href);
+    initThumbs(el);
+    const chart = $(".price-chart[data-oracle]", el);
+    if (chart) loadPriceChart(chart);
+  } catch {
+    location.href = url;   // the full card page works without the sheet
+  } finally {
+    progress.done();
+  }
+}
+
+function closeCardSheet({ silent = false } = {}) {
+  const el = $(".sheet[data-card]");
+  if (!el) return;
+  // Drop the history entry added on open: the popstate handler then removes the sheet.
+  if (!silent && history.state?.sheet) { history.back(); return; }
+  el.remove();
+  document.documentElement.classList.remove("sheet-open");
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  closeCardSheet();
+  $$("details.menu[open]").forEach((m) => m.removeAttribute("open"));
+});
+
+/* ---------------------------------------------------------------- "⋯" menus */
+
+document.addEventListener("click", (e) => {
+  $$("details.menu[open]").forEach((m) => {
+    // Close when tapping outside the menu or once an action is chosen.
+    if (!m.contains(e.target) || e.target.closest(".menu-list a, .menu-list button")) m.removeAttribute("open");
+  });
+});
 
 /* ---------------------------------------------------------------- live search & infinite scroll */
 
@@ -165,19 +227,42 @@ function initInfinite(root) {
 
 function initResults(root) {
   initInfinite(root);
-  $$("details.card[data-oracle]", root).forEach((d) => {
+  initThumbs(root);
+  $$("details.card", root).forEach((d) => {
     if (d.dataset.bound) return;
     d.dataset.bound = "1";
-    d.addEventListener("toggle", async () => {
-      if (!d.open || d.dataset.loaded) return;
-      d.dataset.loaded = "1";
-      const box = $(".price-chart", d);
-      if (!box) return;
-      const data = await (await fetch(`/api/prices/card/${encodeURIComponent(d.dataset.oracle)}`)).json();
-      const series = data.find((s) => s.series.length) ;
-      if (!series) { box.textContent = "Pas encore d'historique de prix."; return; }
-      lineChart(box, series.series, { label: series.label, compact: true });
+    d.addEventListener("toggle", () => {
+      const box = $(".price-chart[data-oracle]", d);
+      if (d.open && box) loadPriceChart(box);
     });
+  });
+}
+
+async function loadPriceChart(box) {
+  if (box.dataset.loaded) return;
+  box.dataset.loaded = "1";
+  try {
+    const data = await (await fetch(`/api/prices/card/${encodeURIComponent(box.dataset.oracle)}`)).json();
+    const series = data.find((s) => s.series.length);
+    if (!series) { box.textContent = "Pas encore d'historique de prix."; return; }
+    lineChart(box, series.series, { label: series.label, compact: true });
+  } catch { box.textContent = ""; }
+}
+
+/* Thumbnails whose picture fails to load become the same tinted tile as cards without a picture. */
+function initThumbs(root) {
+  const fallback = (img) => {
+    const tile = document.createElement("span");
+    tile.className = `${img.className} ph ph-${img.dataset.ph || "c"}`;
+    tile.setAttribute("aria-hidden", "true");
+    tile.textContent = img.dataset.initial || "";
+    img.replaceWith(tile);
+  };
+  $$("img[data-ph]", root).forEach((img) => {
+    if (img.dataset.watched) return;
+    img.dataset.watched = "1";
+    if (img.complete && img.naturalWidth === 0 && img.getAttribute("src")) fallback(img);
+    else img.addEventListener("error", () => fallback(img), { once: true });
   });
 }
 

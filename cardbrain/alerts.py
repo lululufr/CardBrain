@@ -53,7 +53,7 @@ def wishlist_add(conn: sqlite3.Connection, card: dict[str, Any], target_eur: flo
 
 def wishlist(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute("""
-        SELECT w.*, o.name_fr, o.price_eur, COALESCE(o.image_fr, o.image_url) AS image_url, o.mana_cost,
+        SELECT w.*, o.name_fr, o.price_eur, COALESCE(o.image_fr, o.image_url) AS image_url, o.mana_cost, o.color_identity,
                (SELECT SUM(e.quantity) FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id
                 WHERE c.oracle_id = w.oracle_id) AS owned
         FROM wishlist w LEFT JOIN oracle_cards o ON o.oracle_id = w.oracle_id ORDER BY w.created_at DESC
@@ -61,7 +61,7 @@ def wishlist(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     out = []
     for r in rows:
         item = {k: r[k] for k in ("id", "oracle_id", "name", "name_fr", "target_eur", "note", "price_eur",
-                                  "image_url", "mana_cost", "created_at")}
+                                  "image_url", "mana_cost", "color_identity", "created_at")}
         item["owned"] = r["owned"] or 0
         item["below_target"] = bool(r["target_eur"] is not None and r["price_eur"] is not None
                                     and r["price_eur"] <= r["target_eur"])

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_ui.html" import thumb %}
 {% block content %}
 <section class="stats">
   <div class="stat"><b>{{ stats.unique_cards }}</b><span>cartes uniques</span></div>
@@ -35,8 +36,7 @@
 <div class="rows">
   {% for s in sources %}
   <a class="row" href="/sources/{{ s.id }}">
-    {% set img = images.get(s.id) %}
-    {% if img %}<img class="thumb" src="{{ img|thumb }}" alt="" loading="lazy">{% else %}<span class="thumb"></span>{% endif %}
+    {{ thumb(images.get(s.id), s.colors if s.kind == "deck" else "", s.name) }}
     <span class="minw0">
       <span class="name">{{ s.name or "En attente de synchronisation" }}</span>
       <span class="sub">

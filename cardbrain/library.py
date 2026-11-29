@@ -76,6 +76,7 @@ def search_library(
     rarity: str | None = None,
     source_id: int | None = None,
     exclude_decks: bool = False,
+    oracle_id: str | None = None,
     sort: str | None = None,
     verbose: bool = True,
     images: bool = False,
@@ -121,6 +122,9 @@ def search_library(
     if rarity:
         where.append("c.rarity = ?")
         params.append(rarity.lower())
+    if oracle_id:
+        where.append("c.oracle_id = ?")
+        params.append(oracle_id)
 
     entry_filter = []
     if source_id is not None:
@@ -282,6 +286,24 @@ def get_card(conn: sqlite3.Connection, ref: str) -> dict[str, Any] | None:
     })
 
 
+def card_detail(conn: sqlite3.Connection, oracle_id: str) -> dict[str, Any] | None:
+    """One card for the admin card sheet: owned copies (same shape as a search result) or Scryfall data only."""
+    owned = search_library(conn, oracle_id=oracle_id, images=True, limit=1)["cards"]
+    if owned:
+        return owned[0]
+    o = conn.execute("SELECT * FROM oracle_cards WHERE oracle_id = ?", (oracle_id,)).fetchone()
+    if not o:
+        return None
+    return _compact({
+        "name": o["name"], "name_fr": o["name_fr"] if o["name_fr"] and o["name_fr"] != o["name"] else None,
+        "mana_cost": o["mana_cost"], "cmc": o["cmc"], "type_line": o["type_line"], "type_line_fr": o["type_line_fr"],
+        "oracle_text": o["oracle_text"], "text_fr": o["text_fr"], "power": o["power"], "toughness": o["toughness"],
+        "color_identity": o["color_identity"] or "C", "tags": _tags_for(conn, [oracle_id]).get(oracle_id),
+        "edhrec_rank": o["edhrec_rank"], "price_eur": o["price_eur"], "game_changer": bool(o["game_changer"]) or None,
+        "quantity": 0, "locations": [], "image_url": o["image_fr"] or o["image_url"], "oracle_id": oracle_id,
+    })
+
+
 def list_sources(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute(
         """SELECT s.*, d.format_name, d.colors, d.commander_oracle_id, d.partner_oracle_id,
@@ -319,7 +341,7 @@ def get_source_contents(conn: sqlite3.Connection, ref: str | int, images: bool =
         return None
     deck = conn.execute("SELECT * FROM decks WHERE source_id = ?", (src["id"],)).fetchone()
     rows = conn.execute(
-        """SELECT e.board, e.quantity, e.finish, c.name, c.mana_cost, c.cmc, c.type_line,
+        """SELECT e.board, e.quantity, e.finish, c.name, c.oracle_id, c.mana_cost, c.cmc, c.type_line,
                   COALESCE(o.name_fr, CASE WHEN c.lang = 'fr' THEN c.printed_name END) AS name_fr,
                   c.color_identity, c.set_code, c.collector_number, c.price_eur,
                   COALESCE(o.image_fr, c.image_url, o.image_url) AS image_url
@@ -339,6 +361,9 @@ def get_source_contents(conn: sqlite3.Connection, ref: str | int, images: bool =
             "set": r["set_code"], "number": r["collector_number"],
             "foil": True if r["finish"] in ("foil", "etched") else None,
             "image_url": r["image_url"] if images else None,
+            # Admin UI only: card sheet link and colored placeholder when there is no picture.
+            "oracle_id": r["oracle_id"] if images else None,
+            "colors": r["color_identity"] if images else None,
         }))
     ordered_boards = {
         b: {t: cards for t, cards in boards[b].items() if cards}

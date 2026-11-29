@@ -59,6 +59,10 @@ h2 { font-size: 13px; margin: 0 0 10px; font-weight: 600; color: var(--muted); t
           border-bottom: 1px solid var(--border); }
 .brand { font-weight: 700; font-size: 17px; letter-spacing: -.01em; }
 .brand span { color: var(--accent); }
+.back { display: inline-flex; align-items: center; gap: 2px; min-height: 36px; min-width: 0; margin-left: -8px;
+        padding-right: 8px; color: var(--accent); font-weight: 600; }
+.back svg { flex: none; width: 24px; height: 24px; }
+.back span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbar .spacer { flex: 1; }
 .nav { position: fixed; inset: auto 0 0 0; z-index: 20; display: grid; grid-template-columns: repeat(5, 1fr);
        height: calc(var(--nav-h) + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom);
@@ -96,6 +100,8 @@ main { max-width: 860px; margin: 0 auto; padding: 14px 16px; }
 /* --- forms ------------------------------------------------------------------------------------- */
 .field-row { display: flex; gap: 8px; }
 .field-row > input { flex: 1 1 auto; min-width: 0; }
+.field-row.wrap { flex-wrap: wrap; }
+.field-row.wrap > * { flex: 1 1 auto; }
 input[type=url], input[type=search], input[type=text] {
   width: 100%; min-height: 44px; padding: 9px 12px; font: inherit; font-size: 16px; color: var(--text);
   background: var(--bg); border: 1px solid var(--border); border-radius: 10px; }
@@ -112,6 +118,21 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .check input { width: 18px; height: 18px; accent-color: var(--accent); }
 form { margin: 0; }
 .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+
+/* "⋯" menu: secondary actions of a deck or draft (a <details>, so it works without JS). */
+.menu { position: relative; }
+.menu > summary { list-style: none; min-width: 44px; font-size: 18px; letter-spacing: .05em; }
+.menu > summary::-webkit-details-marker { display: none; }
+.menu[open] > summary { border-color: var(--accent); color: var(--accent); }
+.menu-list { position: absolute; z-index: 30; top: calc(100% + 6px); right: 0; min-width: 230px; padding: 6px;
+             background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+             box-shadow: 0 10px 30px rgba(0, 0, 0, .18); display: grid; }
+.menu-list a, .menu-list button { display: flex; align-items: center; justify-content: flex-start; width: 100%;
+  min-height: 44px; padding: 8px 12px; border: 0; border-radius: 8px; background: none; color: var(--text);
+  font: 500 15px system-ui, sans-serif; text-align: left; white-space: normal; cursor: pointer; }
+.menu-list a:hover, .menu-list button:hover, .menu-list a:active, .menu-list button:active { background: var(--accent-soft); }
+.menu-list .danger { color: var(--down); }
+.menu-list hr { border: 0; border-top: 1px solid var(--border); margin: 4px 6px; }
 
 .chips { display: flex; gap: 6px; overflow-x: auto; padding-top: 10px; scrollbar-width: none; }
 .chips::-webkit-scrollbar { display: none; }
@@ -143,8 +164,16 @@ form { margin: 0; }
        padding: 8px 12px; min-height: 52px; }
 .row.no-thumb { grid-template-columns: minmax(0, 1fr) auto; }
 .row.compact { grid-template-columns: 36px minmax(0, 1fr) auto; min-height: 44px; padding: 6px 12px; }
+a.row:active, details.card > summary:active { background: var(--accent-soft); }
 .thumb { width: 46px; height: 34px; border-radius: 6px; object-fit: cover; background: var(--border); display: block; }
 .compact .thumb { width: 36px; height: 27px; border-radius: 5px; }
+/* No picture: flat tile tinted with the card's colors, initial in the middle. */
+.ph { --mana: #9a968e; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 650;
+      background: color-mix(in srgb, var(--mana) 24%, var(--surface));
+      color: color-mix(in srgb, var(--mana) 75%, var(--text)); }
+.ph-w { --mana: #d8c48a; } .ph-u { --mana: #3d7cc9; } .ph-b { --mana: #7a6f80; } .ph-r { --mana: #d0563b; }
+.ph-g { --mana: #3f9a5b; } .ph-m { --mana: #c9a43a; }
+.hero > .ph { font-size: 24px; }
 .name { display: block; font-weight: 600; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sub { display: block; color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .right { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -280,3 +309,20 @@ html.loading::before { content: ""; position: fixed; top: 0; left: 0; height: 2p
 @media (min-width: 700px) { .sheet { align-items: center; justify-content: center; }
   .sheet-actions { max-width: 380px; border-radius: 16px; } }
 form.inline { display: inline-block; margin: 4px 0 0 6px; }
+
+/* --- card sheet (bottom sheet on phones, dialog on wide screens) ------------------------------- */
+html.sheet-open { overflow: hidden; }
+.sheet-panel { width: 100%; max-height: 88vh; max-height: 88dvh; overflow-y: auto; overscroll-behavior: contain;
+               background: var(--surface); border-radius: 16px 16px 0 0;
+               padding: 8px 16px calc(14px + env(safe-area-inset-bottom)); animation: sheet-up .2s ease-out; }
+.sheet-panel::before { content: ""; display: block; width: 36px; height: 4px; border-radius: 2px;
+                       background: var(--border); margin: 0 auto 12px; }
+.sheet-panel .card-body, .card-page .card-body { padding: 0; }
+.sheet-panel .card-img { justify-self: center; }
+.sheet-close { width: 100%; margin-top: 14px; }
+.card-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: start; margin-bottom: 12px; }
+.card-head h1 { font-size: 19px; line-height: 1.25; }
+.card-head .right { padding-top: 3px; }
+@keyframes sheet-up { from { transform: translateY(32px); opacity: .5; } to { transform: none; opacity: 1; } }
+@media (min-width: 700px) { .sheet-panel { max-width: 640px; border-radius: 16px; padding-bottom: 16px; } }
+@media (prefers-reduced-motion: reduce) { .sheet-panel { animation: none; } }

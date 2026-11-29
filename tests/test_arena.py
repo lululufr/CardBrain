@@ -30,3 +30,10 @@ async def test_arena_page(svc, db):
         assert "/arena/draft/" in client.get(f"/drafts/{d['id']}").text
         page = client.get(f"/arena/draft/{d['id']}").text
     assert "Copier pour MTG Arena" in page and "Pas sur Arena" in page and "Sol Ring" in page
+
+
+async def test_arena_lookup_batches_long_decks(svc):
+    # 100 cards -> several Scryfall queries, each under its length limit
+    ids = [f"o-{i:034d}" for i in range(100)] + ["o-goblin"]
+    found = await svc.scryfall.arena_cards(ids)
+    assert list(found) == ["o-goblin"]

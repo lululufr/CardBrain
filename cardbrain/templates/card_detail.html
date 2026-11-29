@@ -1,0 +1,31 @@
+{# Card details: inside a library row (expanded), in the bottom sheet, or as a page (card_title = true). #}
+{% if card_title %}
+<div class="card-head">
+  <div class="minw0">
+    <h1>{{ c.name_fr or c.name }}</h1>
+    <p class="muted small mt0">{% if c.name_fr %}{{ c.name }} · {% endif %}{{ c.type_line_fr or c.type_line }}</p>
+  </div>
+  <span class="right">{{ c.mana_cost|mana }}</span>
+</div>
+{% endif %}
+<div class="card-body">
+  {% if c.image_url %}<img class="card-img" src="{{ c.image_url }}" alt="{{ c.name }}" loading="lazy">{% endif %}
+  <div class="minw0">
+    {% if c.name_fr and not card_title %}<p class="muted small mt0">{{ c.name }}</p>{% endif %}
+    <p class="oracle">{{ c.text_fr or c.oracle_text or "" }}</p>
+    <dl class="kv">
+      <dt>Identité</dt><dd>{{ c.color_identity|identity }}</dd>
+      {% if c.power is defined and c.power is not none %}<dt>F/E</dt><dd>{{ c.power }}/{{ c.toughness }}</dd>{% endif %}
+      {% if c.price_eur %}<dt>Prix</dt><dd>{{ c.price_eur|eur }}</dd>{% endif %}
+      {% if c.edhrec_rank %}<dt>EDHREC</dt><dd>n° {{ c.edhrec_rank }}</dd>{% endif %}
+      <dt>Où</dt><dd>{% for l in c.locations %}{{ l.quantity }}× {{ l.source }}{% if l.board and l.board != "binder" %} <span class="muted">({{ fr.board.get(l.board, l.board)|lower }})</span>{% endif %}{% if not loop.last %}<br>{% endif %}{% else %}<span class="down">pas dans ta collection</span>{% endfor %}</dd>
+    </dl>
+    {% if c.tags or c.game_changer %}
+    <div class="tags">
+      {% if c.game_changer %}<span class="pill pill-err">game changer</span>{% endif %}
+      {% for t in c.tags or [] %}<a class="pill pill-accent" href="/library?q={{ ('otag:' ~ t)|urlencode }}">{{ t|tag_fr }}</a>{% endfor %}
+    </div>
+    {% endif %}
+    {% if c.oracle_id and c.locations %}<div class="price-chart" data-oracle="{{ c.oracle_id }}"></div>{% endif %}
+  </div>
+</div>

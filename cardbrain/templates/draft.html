@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_ui.html" import thumb, card_row %}
 {% block title %}{{ draft.name }} · CardBrain{% endblock %}
 {% block content %}
 <section class="block">
@@ -14,10 +15,16 @@
   <div class="actions">
     <a class="button small" href="/practice/draft/{{ draft.id }}">S'entraîner</a>
     <a class="button secondary small" href="/arena/draft/{{ draft.id }}">MTG Arena</a>
-    {% if draft.mythic_url %}<a class="button secondary small" href="{{ draft.mythic_url }}" target="_blank" rel="noreferrer noopener">Ouvrir dans Mythic</a>
-    <form method="post" action="/drafts/{{ draft.id }}/mythic/delete" data-confirm="Supprimer définitivement ce deck dans Mythic Tools ? Ses cartes retournent dans leurs boîtes et classeurs."><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger small">Supprimer dans Mythic</button></form>{% endif %}
-    <button type="button" class="secondary small" data-copy="#export">Copier pour Mythic Tools</button>
-    <form method="post" action="/drafts/{{ draft.id }}/delete" data-confirm="Supprimer ce brouillon ?"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger small">Supprimer</button></form>
+    <details class="menu">
+      <summary class="button secondary small" aria-label="Plus d'actions">⋯</summary>
+      <div class="menu-list">
+        <button type="button" data-copy="#export">Copier pour Mythic Tools</button>
+        {% if draft.mythic_url %}<a href="{{ draft.mythic_url }}" target="_blank" rel="noreferrer noopener">Ouvrir dans Mythic</a>{% endif %}
+        <hr>
+        {% if draft.mythic_url %}<form method="post" action="/drafts/{{ draft.id }}/mythic/delete" data-confirm="Supprimer définitivement ce deck dans Mythic Tools ? Ses cartes retournent dans leurs boîtes et classeurs."><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">Supprimer dans Mythic</button></form>{% endif %}
+        <form method="post" action="/drafts/{{ draft.id }}/delete" data-confirm="Supprimer ce brouillon ?"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">Supprimer le brouillon</button></form>
+      </div>
+    </details>
   </div>
   {% if draft.mythic_url %}
   {% if update and (update.added or update.removed) %}
@@ -35,7 +42,7 @@
   <p class="hint">{{ update.how }}</p>
   {% else %}<p class="hint">Le deck dans Mythic Tools correspond à ce brouillon.</p>{% endif %}
   {% else %}
-  <form method="post" action="/drafts/{{ draft.id }}/mythic" class="field-row mt10"
+  <form method="post" action="/drafts/{{ draft.id }}/mythic" class="field-row wrap mt10"
         data-confirm="Créer ce deck dans ton compte Mythic Tools ? Les cartes seront prises dans tes classeurs.">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <select name="privacy" aria-label="Visibilité dans Mythic Tools">
@@ -54,14 +61,14 @@
   <div class="group-title">{{ "Commandant" if group == "Commander" else group|type_fr }} · {{ entries|sum(attribute="quantity") }}</div>
   {% for e in entries %}
   {% set c = e.card or {} %}
-  <a class="row compact" {% if c.image_url %}href="{{ c.image_url }}" target="_blank" rel="noreferrer noopener"{% endif %}>
-    {% if c.image_url %}<img class="thumb" src="{{ c.image_url|thumb }}" alt="" loading="lazy">{% else %}<span class="thumb"></span>{% endif %}
+  {% call card_row(c.oracle_id, "row compact") %}
+    {{ thumb(c.image_url, c.color_identity, c.name_fr or e.name) }}
     <span class="minw0">
       <span class="name">{% if e.quantity > 1 %}<span class="qty">{{ e.quantity }}×</span> {% endif %}{{ c.name_fr or e.name }}</span>
       <span class="sub">{% if e.owned >= e.quantity %}possédée{% elif e.owned %}{{ e.owned }}/{{ e.quantity }} possédée(s){% else %}<span class="down">à acheter{% if c.price_eur %} · {{ c.price_eur|eur }}{% endif %}</span>{% endif %}</span>
     </span>
     <span class="right">{{ c.mana_cost|mana }}</span>
-  </a>
+  {% endcall %}
   {% endfor %}
   {% endfor %}
 </div>

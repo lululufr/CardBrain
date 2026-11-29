@@ -89,6 +89,8 @@ def handler(request: httpx.Request) -> httpx.Response:
                 if oid not in FRENCH:
                     return httpx.Response(404, json={"details": "No cards found"})
                 return httpx.Response(200, json={"total_cards": 1, "data": [{**BY_ORACLE[oid], "lang": "fr", **FRENCH[oid]}]})
+            if len(q) > 1000:  # like Scryfall, which truncates long queries
+                return httpx.Response(400, json={"details": "Your search contains unclosed parentheses."})
             if q.startswith("game:arena"):
                 import re as _re
 

@@ -200,8 +200,13 @@ class Scryfall:
 
         out: dict[str, dict[str, Any]] = {}
         ids = sorted({o for o in oracle_ids if o})
-        for i in range(0, len(ids), 25):
-            chunk = ids[i:i + 25]
+        # Scryfall truncates queries past ~1000 characters (then reports "unclosed parentheses"): batch by length.
+        chunks: list[list[str]] = [[]]
+        for oid in ids:
+            if chunks[-1] and len("game:arena ()") + sum(len(o) + 13 for o in chunks[-1] + [oid]) > 900:
+                chunks.append([])
+            chunks[-1].append(oid)
+        for chunk in (c for c in chunks if c):
             url: str | None = f"{API}/cards/search"
             params: dict[str, Any] | None = {
                 "q": "game:arena (" + " or ".join(f"oracleid:{o}" for o in chunk) + ")", "unique": "cards"}

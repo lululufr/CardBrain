@@ -1,0 +1,16 @@
+{# Shared bits of markup. Import with: {% from "_ui.html" import thumb, card_row %} #}
+
+{# Art-crop thumbnail, or a flat tile tinted with the card's colors when there is no picture
+   (app.js swaps a picture that fails to load for the same tile, using data-ph / data-initial). #}
+{% macro thumb(url, colors="", name="", cls="thumb") -%}
+{%- set initial = (name or "")[:1]|upper -%}
+{%- if url -%}<img class="{{ cls }}" src="{{ url|thumb }}" alt="" loading="lazy" data-ph="{{ colors|ph }}" data-initial="{{ initial }}">
+{%- else -%}<span class="{{ cls }} ph ph-{{ colors|ph }}" aria-hidden="true">{{ initial }}</span>{%- endif -%}
+{%- endmacro %}
+
+{# A card row that opens the card sheet when the card is known (a plain row otherwise):
+   {% call card_row(c.oracle_id, "row compact") %}…{% endcall %} #}
+{% macro card_row(oracle_id, cls="row") -%}
+{%- if oracle_id -%}<a class="{{ cls }}" href="/cards/{{ oracle_id|urlencode }}" data-sheet>{{ caller() }}</a>
+{%- else -%}<div class="{{ cls }}">{{ caller() }}</div>{%- endif -%}
+{%- endmacro %}

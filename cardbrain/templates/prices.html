@@ -1,15 +1,16 @@
 {% extends "base.html" %}
+{% from "_ui.html" import thumb, card_row %}
 {% block title %}Prix · CardBrain{% endblock %}
 {% macro spark(values) %}{% if values and values|length > 1 %}{% set lo = values|min %}{% set hi = values|max %}{% set span = (hi - lo) or 1 %}<svg class="mini" viewBox="0 0 60 20" preserveAspectRatio="none" aria-hidden="true"><polyline points="{% for v in values %}{{ (loop.index0 / (values|length - 1) * 60)|round(1) }},{{ (18 - (v - lo) / span * 16)|round(1) }} {% endfor %}"></polyline></svg>{% endif %}{% endmacro %}
 {% macro price_row(c, value, extra="", values=None) %}
-<a class="row" {% if c.image_url %}href="{{ c.image_url }}" target="_blank" rel="noreferrer noopener"{% endif %}>
-  {% if c.image_url %}<img class="thumb" src="{{ c.image_url|thumb }}" alt="" loading="lazy">{% else %}<span class="thumb"></span>{% endif %}
+{% call card_row(c.oracle_id) %}
+  {{ thumb(c.image_url, c.colors, c.name_fr or c.name) }}
   <span class="minw0">
     <span class="name">{{ c.name_fr or c.name }}{% if c.foil %} <span class="pill">foil</span>{% endif %}</span>
     <span class="sub">{% if c.quantity > 1 %}×{{ c.quantity }} · {% endif %}{{ c.where }}</span>
   </span>
   <span class="right">{{ spark(values) }}{{ value }}{% if extra %}<span class="sub">{{ extra }}</span>{% endif %}</span>
-</a>
+{% endcall %}
 {% endmacro %}
 {% block content %}
 {% set m = report.movers %}
@@ -92,11 +93,11 @@
 <div class="rows">
   {% for w in wishlist %}
   <div class="row">
-    {% if w.image_url %}<img class="thumb" src="{{ w.image_url|thumb }}" alt="" loading="lazy">{% else %}<span class="thumb"></span>{% endif %}
-    <span class="minw0">
+    {{ thumb(w.image_url, w.color_identity, w.name_fr or w.name) }}
+    <a class="minw0" href="/cards/{{ w.oracle_id|urlencode }}" data-sheet>
       <span class="name">{{ w.name_fr or w.name }}</span>
       <span class="sub">{% if w.target_eur is defined %}cible {{ w.target_eur|eur }}{% else %}sans cible{% endif %}{% if w.owned %} · déjà ×{{ w.owned }}{% endif %}{% if w.note %} · {{ w.note }}{% endif %}</span>
-    </span>
+    </a>
     <span class="right">
       <span class="{{ 'up' if w.below_target }}">{{ w.price_eur|eur }}</span>
       <form method="post" action="/wishlist/{{ w.id }}/delete"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger small" aria-label="Retirer">×</button></form>

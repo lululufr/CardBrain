@@ -84,6 +84,14 @@ def thumb_url(url: str | None) -> str | None:
     return url.replace("/normal/", "/art_crop/").replace("/large/", "/art_crop/")
 
 
+def placeholder_color(colors: str | None) -> str:
+    """Color identity -> placeholder tint shown when a card has no picture (w/u/b/r/g, m = multicolor, c)."""
+    letters = {c for c in (colors or "").upper() if c in "WUBRG"}
+    if len(letters) > 1:
+        return "m"
+    return next(iter(letters)).lower() if letters else "c"
+
+
 def format_datetime(value: str | None, tz: str) -> str:
     if not value:
         return "—"
@@ -153,7 +161,7 @@ def _export_text(deck) -> str:
 
 
 def _section(path: str) -> str:
-    for prefix, name in (("/library", "library"), ("/prices", "prices"), ("/access", "access"), ("/oauth", "access"),
+    for prefix, name in (("/library", "library"), ("/cards", "library"), ("/prices", "prices"), ("/access", "access"), ("/oauth", "access"),
                          ("/system", "system"), ("/drafts", "sources"), ("/practice", "sources")):
         if path.startswith(prefix):
             return name
@@ -171,6 +179,7 @@ def build_admin_app(svc: Services) -> FastAPI:
     templates.env.globals["tag_labels"] = TAG_LABELS
     templates.env.globals["fr"] = FR_LABELS
     templates.env.filters["thumb"] = thumb_url
+    templates.env.filters["ph"] = placeholder_color
     templates.env.filters["type_fr"] = lambda t: TYPE_FR.get(t, t)
     templates.env.filters["tag_fr"] = lambda t: TAG_LABELS.get(t, t)
     templates.env.filters["dt"] = lambda v: format_datetime(v, settings.timezone)
@@ -290,7 +299,7 @@ def build_admin_app(svc: Services) -> FastAPI:
         game_stats = json.loads(stats_row["stats"]) if stats_row and stats_row["stats"] else None
         return render(request, "source.html", src=contents, analysis=analysis, commander_img=commander_img,
                       changes=changes, game_stats=game_stats, shopping=shopping, linked=linked,
-                      can_write=svc.mythic.writer.configured)
+                      can_write=svc.mythic.writer.configured, back_url="/", back_label="Decks")
 
     @app.get("/library", response_class=HTMLResponse)
     def library_page(request: Request, q: str = "", page: int = 0):
@@ -306,6 +315,17 @@ def build_admin_app(svc: Services) -> FastAPI:
         template = "library_results.html" if request.query_params.get("partial") == "results" else "library.html"
         return render(request, template, result=result, q=q, page=page, limit=limit, query_error=error,
                       chips=LIBRARY_CHIPS)
+
+    @app.get("/cards/{oracle_id}", response_class=HTMLResponse)
+    def card_page(request: Request, oracle_id: str):
+        """Card sheet: an HTML fragment for the in-app bottom sheet (?partial=sheet), else a full page."""
+        with db.tx() as conn:
+            card = library.card_detail(conn, oracle_id)
+        if not card:
+            raise HTTPException(404)
+        if request.query_params.get("partial") == "sheet":
+            return render(request, "card_detail.html", c=card, card_title=True)
+        return render(request, "card.html", c=card, card_title=True, back_url="/library", back_label="Cartes")
 
     # --- JSON for the dynamic UI ------------------------------------------------------------------
 
@@ -355,7 +375,8 @@ def build_admin_app(svc: Services) -> FastAPI:
             except MythicError:
                 update = None
         return render(request, "draft.html", draft=draft, groups=groups, owned=owned, total=total,
-                      unresolved=deck.unresolved, export=_export_text(deck), shopping=shopping, update=update)
+                      unresolved=deck.unresolved, export=_export_text(deck), shopping=shopping, update=update,
+                      back_url="/", back_label="Decks")
 
     @app.post("/drafts", dependencies=[Depends(check_csrf)])
     def draft_create(name: str = Form(...), commander: str = Form(""), decklist: str = Form(...)):
@@ -391,6 +412,9 @@ def build_admin_app(svc: Services) -> FastAPI:
             drafts.delete(conn, draft_id)
         return back("/", ok="Brouillon supprimé.")
 
+    def _parent_url(kind: str, ref_id: int) -> str:
+        return f"/drafts/{ref_id}" if kind == "draft" else f"/sources/{ref_id}"
+
     async def _deck_for(kind: str, ref_id: int):
         if kind == "draft":
             with db.tx() as conn:
@@ -412,9 +436,9 @@ def build_admin_app(svc: Services) -> FastAPI:
             result = await arena.export(svc.scryfall, deck)
         except ExternalError as exc:
             return render(request, "message.html", title="MTG Arena",
-                          message=f"Scryfall est injoignable, réessaie dans un instant ({exc}).")
-        back_url = f"/drafts/{ref_id}" if kind == "draft" else f"/sources/{ref_id}"
-        return render(request, "arena.html", title=title, arena=result, back_url=back_url)
+                          message=f"Scryfall n'a pas pu répondre, réessaie dans un instant ({exc}).")
+        return render(request, "arena.html", title=title, arena=result, back_url=_parent_url(kind, ref_id),
+                      back_label=title)
 
     @app.get("/practice/{kind}/{ref_id}", response_class=HTMLResponse)
     async def practice_page(request: Request, kind: str, ref_id: int):
@@ -427,7 +451,8 @@ def build_admin_app(svc: Services) -> FastAPI:
                     "cost": c.get("mana_cost") or "", "qty": e.quantity}
         data = {"title": title, "commanders": [card(e) for e in deck.commanders],
                 "library": [card(e) for e in deck.board("main") if e.card]}
-        return render(request, "practice.html", title=title, deck_json=_json_script(data))
+        return render(request, "practice.html", title=title, deck_json=_json_script(data),
+                      back_url=_parent_url(kind, ref_id), back_label=title)
 
     # --- PWA ----------------------------------------------------------------------------------------
 

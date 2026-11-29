@@ -1,37 +1,18 @@
+{% from "_ui.html" import thumb %}
 {% if query_error %}<div class="flash flash-err">{{ query_error }}</div>{% endif %}
 <p class="muted small">{{ result.total }} carte{{ "s" if result.total != 1 }}</p>
 <div class="rows">
   {% for c in result.cards %}
   <details class="card" data-oracle="{{ c.oracle_id or '' }}">
     <summary class="row">
-      {% if c.image_url %}<img class="thumb" src="{{ c.image_url|thumb }}" alt="" loading="lazy">{% else %}<span class="thumb"></span>{% endif %}
+      {{ thumb(c.image_url, c.color_identity, c.name_fr or c.name) }}
       <span class="minw0">
         <span class="name">{{ c.name_fr or c.name }}</span>
         <span class="sub">{% if c.quantity > 1 %}×{{ c.quantity }} · {% endif %}{{ c.type_line_fr or c.type_line }}</span>
       </span>
       <span class="right">{{ c.mana_cost|mana }}</span>
     </summary>
-    <div class="card-body">
-      {% if c.image_url %}<img class="card-img" src="{{ c.image_url }}" alt="{{ c.name }}" loading="lazy">{% endif %}
-      <div class="minw0">
-        {% if c.name_fr %}<p class="muted small mt0">{{ c.name }}</p>{% endif %}
-        <p class="oracle">{{ c.text_fr or c.oracle_text or "" }}</p>
-        <dl class="kv">
-          <dt>Identité</dt><dd>{{ c.color_identity|identity }}</dd>
-          {% if c.power is defined and c.power is not none %}<dt>F/E</dt><dd>{{ c.power }}/{{ c.toughness }}</dd>{% endif %}
-          {% if c.price_eur %}<dt>Prix</dt><dd>{{ c.price_eur|eur }}</dd>{% endif %}
-          {% if c.edhrec_rank %}<dt>EDHREC</dt><dd>n° {{ c.edhrec_rank }}</dd>{% endif %}
-          <dt>Où</dt><dd>{% for l in c.locations %}{{ l.quantity }}× {{ l.source }}{% if l.board and l.board != "binder" %} <span class="muted">({{ fr.board.get(l.board, l.board)|lower }})</span>{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}</dd>
-        </dl>
-        {% if c.tags or c.game_changer %}
-        <div class="tags">
-          {% if c.game_changer %}<span class="pill pill-err">game changer</span>{% endif %}
-          {% for t in c.tags or [] %}<a class="pill pill-accent" href="/library?q={{ ('otag:' ~ t)|urlencode }}">{{ t|tag_fr }}</a>{% endfor %}
-        </div>
-        {% endif %}
-        {% if c.oracle_id %}<div class="price-chart"></div>{% endif %}
-      </div>
-    </div>
+    {% include "card_detail.html" %}
   </details>
   {% endfor %}
 </div>
