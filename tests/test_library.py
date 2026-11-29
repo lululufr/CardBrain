@@ -92,3 +92,45 @@ async def test_resync_replaces_entries(db, sync, fetcher):
     with db.tx() as conn:
         res = library.search_library(conn, name="Goblin")
     assert res["total"] == 0
+
+
+class FakeReader:
+    def __init__(self, payloads, fail=None):
+        self.payloads, self.fail, self.configured, self.calls = payloads, fail, True, []
+
+    async def fetch_many(self, links):
+        from cardbrain.mythic.fetcher import FetchResult
+
+        self.calls.append([link.url for link in links])
+        if self.fail:
+            raise self.fail
+        return {link.url: FetchResult(payload=self.payloads[link.url], formats=None, api_url="x")
+                for link in links if link.url in self.payloads}
+
+
+async def test_private_source_is_read_with_the_mythic_session(db, sync):
+    from .conftest import deck_payload
+
+    private = "https://mythic.tools/user/5V7gN6/deck/PrivateDeck"
+    sync.reader = FakeReader({private: deck_payload()})
+    with db.tx() as conn:
+        source_id, _ = store.add_source(conn, parse_link(private))
+    run_id = await sync.run(trigger="test")
+    with db.tx() as conn:
+        src = conn.execute("SELECT * FROM sources WHERE id = ?", (source_id,)).fetchone()
+        run = conn.execute("SELECT * FROM sync_runs WHERE id = ?", (run_id,)).fetchone()
+    assert src["status"] == "ok" and src["card_count"] == 5  # the anonymous fetcher has no copy of it
+    assert run["status"] == "ok" and run["message"] is None
+
+
+async def test_expired_session_falls_back_to_shared_links(db, sync):
+    from cardbrain.mythic.writer import NotLoggedIn
+
+    sync.reader = FakeReader({}, fail=NotLoggedIn("Session Mythic Tools expirée"))
+    with db.tx() as conn:
+        store.add_source(conn, parse_link(DECK_URL))
+    run_id = await sync.run(trigger="test")
+    with db.tx() as conn:
+        run = conn.execute("SELECT * FROM sync_runs WHERE id = ?", (run_id,)).fetchone()
+    assert run["status"] == "ok" and run["sources_ok"] == 1
+    assert "Lecture connectée impossible" in run["message"]

@@ -221,6 +221,32 @@ class MythicWriter:
         if "/login" in page.url:
             raise NotLoggedIn("Session Mythic Tools expirée : reconnecte CardBrain depuis l'interface (onglet Claude).")
 
+    # --- authenticated reading -----------------------------------------------------------------
+
+    async def fetch_many(self, links: list) -> dict[str, Any]:
+        """Read decks/lists as the logged-in user (private ones included), in one browser session.
+        Returns {url: FetchResult | Exception}. Raises NotLoggedIn if the session no longer works."""
+        from .fetcher import MythicFetcher
+
+        capturer = MythicFetcher(timeout_seconds=max(self.timeout // 1000, 30))
+
+        async def run(page: Page):
+            await page.goto(f"{SITE}/dashboard", wait_until="networkidle")
+            await page.wait_for_timeout(1000)
+            if "/login" in page.url:
+                raise NotLoggedIn("Session Mythic Tools expirée : lecture anonyme des liens partagés à la place.")
+            results: dict[str, Any] = {}
+            for link in links:
+                tab = await page.context.new_page()
+                try:
+                    results[link.url] = await capturer._capture(tab, link)
+                except Exception as exc:  # one bad deck must not stop the others
+                    results[link.url] = exc
+                finally:
+                    await tab.close()
+            return results
+        return await self._run(run)
+
     # --- deck operations -----------------------------------------------------------------------
 
     async def create_deck(self, *, name: str, commander: str | None, format_id: int = 6, privacy: str = "unlisted",

@@ -61,9 +61,9 @@ def build_services(settings: Settings, db: Database, fetcher: Fetcher,
             await asyncio.to_thread(push.send, created)
 
     enricher.on_snapshot = on_snapshot
-    sync = SyncService(db, fetcher, enricher)
     writer = MythicWriter(settings.data_dir / "mythic-profile", headless=settings.browser_headless,
                           timeout_seconds=max(settings.fetch_timeout_seconds, 45))
+    sync = SyncService(db, fetcher, enricher, reader=writer)
     return Services(
         settings=settings,
         db=db,

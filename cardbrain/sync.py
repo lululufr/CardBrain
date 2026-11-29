@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Protocol
+from typing import Any, Protocol
 
 from .db import Database, utcnow
 from .enrich import Enricher
@@ -21,10 +21,11 @@ class Fetcher(Protocol):
 
 
 class SyncService:
-    def __init__(self, db: Database, fetcher: Fetcher, enricher: Enricher | None = None):
+    def __init__(self, db: Database, fetcher: Fetcher, enricher: Enricher | None = None, reader=None):
         self.db = db
         self.fetcher = fetcher
         self.enricher = enricher
+        self.reader = reader  # MythicWriter: reads as the logged-in user when a session is configured
         self._lock = asyncio.Lock()
         self._tasks: set[asyncio.Task] = set()
 
@@ -57,9 +58,10 @@ class SyncService:
 
             ok = failed = 0
             errors: list[str] = []
+            prefetched, mode_note = await self._read_connected(sources)
             for source_id, url in sources:
                 try:
-                    await self._sync_one(source_id, url)
+                    await self._sync_one(source_id, url, prefetched.get(url))
                     ok += 1
                 except (FetchError, PayloadError) as exc:
                     failed += 1
@@ -78,7 +80,8 @@ class SyncService:
                 conn.execute(
                     "UPDATE sync_runs SET finished_at = ?, status = ?, sources_ok = ?, sources_failed = ?, message = ? "
                     "WHERE id = ?",
-                    (utcnow(), status, ok, failed, "\n".join(errors)[:4000] or None, run_id),
+                    (utcnow(), status, ok, failed, "\n".join(([mode_note] if mode_note else []) + errors)[:4000] or None,
+                     run_id),
                 )
             log.info("sync run %s (%s): %s ok, %s failed", run_id, trigger, ok, failed)
 
@@ -90,9 +93,21 @@ class SyncService:
                 log.exception("Scryfall enrichment after sync failed")
         return int(run_id)
 
-    async def _sync_one(self, source_id: int, url: str) -> None:
+    async def _read_connected(self, sources: list[tuple[int, str]]) -> tuple[dict[str, Any], str | None]:
+        """Read every source with the Mythic session when there is one; failures fall back to anonymous."""
+        if not self.reader or not getattr(self.reader, "configured", False) or not sources:
+            return {}, None
+        try:
+            results = await self.reader.fetch_many([parse_link(url) for _, url in sources])
+        except Exception as exc:  # session expired, browser issue…: anonymous reading still works for shared links
+            log.warning("connected reading unavailable: %s", exc)
+            return {}, f"Lecture connectée impossible ({exc}) : liens partagés lus anonymement."
+        good = {url: r for url, r in results.items() if isinstance(r, FetchResult)}
+        return good, None
+
+    async def _sync_one(self, source_id: int, url: str, prefetched: FetchResult | None = None) -> None:
         link = parse_link(url)
-        result = await self.fetcher.fetch(link)
+        result = prefetched or await self.fetcher.fetch(link)
         snapshot = parse_deck_payload(result.payload) if link.kind == "deck" else parse_list_payload(result.payload)
         formats = parse_formats_payload(result.formats) if result.formats else {}
         with self.db.tx() as conn:
