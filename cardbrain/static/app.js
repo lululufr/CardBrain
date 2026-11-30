@@ -65,7 +65,8 @@ async function navigate(url, opts = {}) {
   try {
     const resp = await fetch(url, { headers: { "X-CardBrain": "nav" }, credentials: "same-origin" });
     if (!resp.ok && resp.status !== 422) throw new Error(resp.status);
-    swap(await resp.text(), resp.url, opts);
+    // fetch drops the #fragment: keep it, it selects a section tab (e.g. /prices#wishlist).
+    swap(await resp.text(), resp.url + new URL(url, location.href).hash, opts);
   } catch {
     location.href = url;
   } finally {
@@ -168,8 +169,75 @@ function closeCardSheet({ silent = false } = {}) {
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   closeCardSheet();
-  $$("details.menu[open]").forEach((m) => m.removeAttribute("open"));
+  $$("details.menu[open], details.drawer[open]").forEach((m) => m.removeAttribute("open"));
 });
+
+/* ---------------------------------------------------------------- drawers (bottom sheets made of <details>) */
+
+document.addEventListener("click", (e) => {
+  const close = e.target.closest(".drawer-close");
+  if (close) close.closest("details.drawer")?.removeAttribute("open");
+});
+
+/* ---------------------------------------------------------------- section tabs */
+
+// One panel at a time; the choice is kept in the URL (#id) and per page for the session, so a form
+// submitted from a tab (wishlist, alerts…) comes back on the same tab.
+function initTabs(root) {
+  $$("[data-tabs]", root).forEach((bar) => {
+    const links = $$("a[href^='#']", bar);
+    const panels = links.map((a) => document.getElementById(a.getAttribute("href").slice(1))).filter(Boolean);
+    if (panels.length < 2) return;
+    const key = `tab:${location.pathname}`;
+    bar.setAttribute("role", "tablist");
+    const show = (id, remember) => {
+      if (!panels.some((p) => p.id === id)) id = panels[0].id;
+      links.forEach((a) => {
+        const target = a.getAttribute("href").slice(1);
+        a.setAttribute("role", "tab");
+        a.setAttribute("aria-controls", target);
+        a.setAttribute("aria-selected", String(target === id));
+      });
+      panels.forEach((p) => { p.setAttribute("role", "tabpanel"); p.hidden = p.id !== id; });
+      const active = $(`a[href="#${id}"]`, bar);   // keep the active tab visible in a scrolling tab bar
+      if (active.offsetLeft < bar.scrollLeft) bar.scrollLeft = active.offsetLeft - 10;
+      else if (active.offsetLeft + active.offsetWidth > bar.scrollLeft + bar.clientWidth) {
+        bar.scrollLeft = active.offsetLeft + active.offsetWidth - bar.clientWidth + 10;
+      }
+      if (remember) {
+        try { sessionStorage.setItem(key, id); } catch { /* private mode */ }
+        history.replaceState(history.state, "", `${location.pathname}${location.search}#${id}`);
+      }
+      // Charts drawn while their panel was hidden get their real width.
+      if ($("[data-chart]", document.getElementById(id))) window.dispatchEvent(new Event("resize"));
+    };
+    links.forEach((a) => a.addEventListener("click", (e) => {
+      e.preventDefault();
+      const stuck = bar.getBoundingClientRect().top <= parseFloat(getComputedStyle(bar).top) + 1;
+      show(a.getAttribute("href").slice(1), true);
+      if (stuck) {   // scrolled past the tabs: start the new panel right under them
+        const panel = panels.find((p) => !p.hidden);
+        window.scrollTo(0, window.scrollY + panel.getBoundingClientRect().top - bar.getBoundingClientRect().bottom);
+      }
+    }));
+    let saved = null;
+    try { saved = sessionStorage.getItem(key); } catch { /* private mode */ }
+    const hash = location.hash.slice(1);
+    show(panels.some((p) => p.id === hash) ? hash : saved, false);
+  });
+}
+
+/* Horizontal rows (filters, tabs): faded edges where there is more to scroll. */
+function initScrollFades(root) {
+  $$(".chips, .tabbar", root).forEach((row) => {
+    const update = () => {
+      row.classList.toggle("fade-l", row.scrollLeft > 4);
+      row.classList.toggle("fade-r", row.scrollLeft + row.clientWidth < row.scrollWidth - 4);
+    };
+    row.addEventListener("scroll", update, { passive: true });
+    update();
+  });
+}
 
 /* ---------------------------------------------------------------- "⋯" menus */
 
@@ -537,9 +605,11 @@ function initPush(root) {
 
 function init(root) {
   flashesToToasts(root);
+  initTabs(root);
   initLiveSearch(root);
   initResults(root);
   initCharts(root);
+  initScrollFades(root);
   initCopy(root);
   initPractice(root);
   initPush(root);

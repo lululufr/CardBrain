@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_ui.html" import thumb, card_row %}
+{% from "_ui.html" import thumb, card_row, tabbar %}
 {% block title %}Prix · CardBrain{% endblock %}
 {% macro spark(values) %}{% if values and values|length > 1 %}{% set lo = values|min %}{% set hi = values|max %}{% set span = (hi - lo) or 1 %}<svg class="mini" viewBox="0 0 60 20" preserveAspectRatio="none" aria-hidden="true"><polyline points="{% for v in values %}{{ (loop.index0 / (values|length - 1) * 60)|round(1) }},{{ (18 - (v - lo) / span * 16)|round(1) }} {% endfor %}"></polyline></svg>{% endif %}{% endmacro %}
 {% macro price_row(c, value, extra="", values=None) %}
@@ -14,6 +14,11 @@
 {% endmacro %}
 {% block content %}
 {% set m = report.movers %}
+{% set unread = notes|rejectattr("read")|list|length %}
+{{ tabbar([("overview", "Aperçu", none, false), ("movers", "Variations", none, false),
+           ("wishlist", "Souhaits", wishlist|length, false), ("alerts", "Alertes", none, unread > 0)], "Sections des prix") }}
+
+<section class="tab-panel" id="overview" aria-label="Vue d'ensemble">
 <section class="stats">
   <div class="stat"><b>{{ report.value_eur|eur }}</b><span>valeur de la collection</span></div>
   <div class="stat">
@@ -52,11 +57,21 @@
   {% endfor %}
 </section>
 
-<div class="block-head section-title">
+<h2 class="section-title">Cartes les plus chères</h2>
+<div class="rows">{% for c in report.most_valuable %}{{ price_row(c, c.total_eur|eur, (c.unit_eur|eur ~ " l'unité") if c.quantity > 1 else "") }}{% endfor %}</div>
+
+<h2 class="section-title">Valeur dans les classeurs</h2>
+<p class="hint mt0">Cartes de valeur qui ne sont dans aucun deck : candidates à l'échange ou à la revente.</p>
+<div class="rows mt10">{% for c in report.valuable_in_binders %}{{ price_row(c, c.total_eur|eur) }}{% endfor %}</div>
+<p class="hint">Prix Cardmarket (tendance, en euros) relevés chaque jour via Scryfall. Demande à Claude « comment évoluent mes prix ? » pour une analyse.</p>
+</section>
+
+<section class="tab-panel" id="movers" aria-label="Variations">
+<div class="block-head">
   <h2>Variations</h2>
   <div class="tabs">
     {% for d, label in [(1, "1 j"), (7, "7 j"), (30, "30 j"), (90, "90 j")] %}
-    <a class="chip {{ 'on' if days == d }}" href="/prices?days={{ d }}">{{ label }}</a>
+    <a class="chip {{ 'on' if days == d }}" href="/prices?days={{ d }}#movers">{{ label }}</a>
     {% endfor %}
   </div>
 </div>
@@ -71,15 +86,9 @@
 {% else %}
 <p class="muted small">{{ m.message }}</p>
 {% endif %}
+</section>
 
-<h2 class="section-title">Cartes les plus chères</h2>
-<div class="rows">{% for c in report.most_valuable %}{{ price_row(c, c.total_eur|eur, (c.unit_eur|eur ~ " l'unité") if c.quantity > 1 else "") }}{% endfor %}</div>
-
-<h2 class="section-title">Valeur dans les classeurs</h2>
-<p class="hint mt0">Cartes de valeur qui ne sont dans aucun deck : candidates à l'échange ou à la revente.</p>
-<div class="rows mt10">{% for c in report.valuable_in_binders %}{{ price_row(c, c.total_eur|eur) }}{% endfor %}</div>
-
-<h2 class="section-title" id="wishlist">Liste de souhaits</h2>
+<section class="tab-panel" id="wishlist" aria-label="Liste de souhaits">
 <section class="block">
   <form method="post" action="/wishlist" class="field-row">
     <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -105,11 +114,13 @@
   </div>
   {% endfor %}
 </div>
-{% endif %}
+{% else %}<p class="muted small">Ta liste de souhaits est vide.</p>{% endif %}
+</section>
 
-<div class="block-head section-title" id="alerts">
+<section class="tab-panel" id="alerts" aria-label="Alertes">
+<div class="block-head">
   <h2>Alertes</h2>
-  {% if notes %}<form method="post" action="/alerts/read"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary small">Tout marquer comme lu</button></form>{% endif %}
+  {% if unread %}<form method="post" action="/alerts/read"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary small">Tout marquer comme lu</button></form>{% endif %}
 </div>
 {% if notes %}
 <div class="rows">
@@ -121,32 +132,6 @@
   {% endfor %}
 </div>
 {% else %}<p class="muted small">Aucune alerte pour l'instant.</p>{% endif %}
-
-<section class="block mt10">
-  <h2>Notifications sur ce téléphone</h2>
-  <p class="small mt0">{{ devices }} appareil(s) abonné(s).</p>
-  <div class="actions">
-    <button type="button" class="small" data-push-enable>Activer les notifications</button>
-    <form method="post" action="/alerts/test"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary small">Tester</button></form>
-  </div>
-  <p class="hint">Sur iPhone, ajoute d'abord CardBrain à l'écran d'accueil (Partager → Sur l'écran d'accueil), puis active depuis l'application installée.</p>
-  <h2 class="mt10">Seuils</h2>
-  <form method="post" action="/alerts/settings" class="thresholds">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <label>Carte possédée : variation d'au moins <input type="text" inputmode="decimal" name="card_pct" value="{{ alert_cfg.alert_card_pct|round(1) }}"> % en un jour</label>
-    <label>… et valant au moins <input type="text" inputmode="decimal" name="card_min_eur" value="{{ alert_cfg.alert_card_min_eur|round(2) }}"> €</label>
-    <label>Collection : variation d'au moins <input type="text" inputmode="decimal" name="value_pct" value="{{ alert_cfg.alert_value_pct|round(1) }}"> % en un jour</label>
-    <button type="submit" class="secondary small">Enregistrer</button>
-  </form>
+<p class="hint"><a class="link" href="/settings/alerts">Notifications, seuils et historique de prix →</a></p>
 </section>
-
-<section class="block">
-  <h2>Historique de prix</h2>
-  {% if backfilling %}<p class="small mt0" data-autorefresh>Import en cours depuis MTGJSON…</p>
-  {% elif backfilled %}<p class="small mt0">90 jours d'historique importés de MTGJSON le {{ backfilled|dt }}.</p>
-  {% else %}<p class="small mt0">Importe les 90 derniers jours de prix (MTGJSON) pour avoir des courbes tout de suite. Lancé automatiquement à la première nuit.</p>{% endif %}
-  <form method="post" action="/prices/backfill"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary small" {% if backfilling %}disabled{% endif %}>Importer 90 jours d'historique</button></form>
-</section>
-
-<p class="hint">Prix Cardmarket (tendance, en euros) relevés chaque jour via Scryfall. Demande à Claude « comment évoluent mes prix ? » pour une analyse.</p>
 {% endblock %}

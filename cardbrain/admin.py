@@ -161,11 +161,15 @@ def _export_text(deck) -> str:
 
 
 def _section(path: str) -> str:
-    for prefix, name in (("/library", "library"), ("/cards", "library"), ("/prices", "prices"), ("/access", "access"), ("/oauth", "access"),
-                         ("/system", "system"), ("/drafts", "sources"), ("/practice", "sources")):
+    for prefix, name in (("/library", "library"), ("/cards", "library"), ("/prices", "prices"),
+                         ("/settings", "settings"), ("/access", "settings"), ("/oauth", "settings"),
+                         ("/system", "settings"), ("/drafts", "sources"), ("/practice", "sources")):
         if path.startswith(prefix):
             return name
     return "sources"
+
+
+SETTINGS_BACK = {"back_url": "/settings", "back_label": "Réglages"}
 
 
 def build_admin_app(svc: Services) -> FastAPI:
@@ -255,7 +259,7 @@ def build_admin_app(svc: Services) -> FastAPI:
         with db.tx() as conn:
             sources = library.list_sources(conn)
             stats = library.library_stats(conn)
-            runs = [dict(r) for r in conn.execute("SELECT * FROM sync_runs ORDER BY id DESC LIMIT 8")]
+            last_run = conn.execute("SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1").fetchone()
             draft_list = drafts.list_all(conn)
             # One picture per source: the commander for decks, the priciest card for binders.
             images = {r["source_id"]: r["image_url"] for r in conn.execute("""
@@ -264,8 +268,8 @@ def build_admin_app(svc: Services) -> FastAPI:
                 WHERE COALESCE(c.image_url, o.image_url) IS NOT NULL
                 GROUP BY e.source_id HAVING MAX((e.board = 'commander') * 100000 + COALESCE(c.price_eur, 0))
             """)}
-        return render(request, "index.html", sources=sources, stats=stats, runs=runs, images=images,
-                      drafts=draft_list, mythic_ready=svc.mythic.writer.configured)
+        return render(request, "index.html", sources=sources, stats=stats, last_run=dict(last_run) if last_run else None,
+                      images=images, drafts=draft_list, mythic_ready=svc.mythic.writer.configured)
 
     @app.get("/sources/{source_id}", response_class=HTMLResponse)
     async def source_detail(request: Request, source_id: int):
@@ -484,11 +488,8 @@ def build_admin_app(svc: Services) -> FastAPI:
             series = [{"day": s["day"], "value": s["value_eur"]} for s in prices.value_series(conn, days=3650)]
             wish = alerts.wishlist(conn)
             notes = alerts.notifications(conn, limit=20)
-            alert_cfg = alerts.get_settings(conn)
-            backfilled = conn.execute("SELECT value FROM app_settings WHERE key = 'mtgjson_backfill'").fetchone()
         return render(request, "prices.html", report=report, days=days, value_series_json=_json_script(series),
-                      wishlist=wish, notes=notes, alert_cfg=alert_cfg, devices=svc.push.count(),
-                      backfilled=backfilled[0] if backfilled else None, backfilling=svc.enricher.running_backfill)
+                      wishlist=wish, notes=notes)
 
     @app.get("/access", response_class=HTMLResponse)
     def access_page(request: Request, new_token_value: str | None = None):
@@ -500,7 +501,41 @@ def build_admin_app(svc: Services) -> FastAPI:
                 "(SELECT COUNT(*) FROM oauth_tokens t WHERE t.client_id = c.client_id AND t.revoked = 0) AS active "
                 "FROM oauth_clients c ORDER BY c.revoked, c.created_at DESC")]
         return render(request, "access.html", tokens=tokens, clients=clients, new_token_value=new_token_value,
-                      mythic=_mythic_state(), journal=svc.mythic.journal(15), snippet=EXPORT_SNIPPET)
+                      **SETTINGS_BACK)
+
+    # --- settings ("Réglages" tab: a hub, then one page per topic) --------------------------------------
+
+    @app.get("/settings", response_class=HTMLResponse)
+    def settings_page(request: Request):
+        with db.tx() as conn:
+            tokens = conn.execute("SELECT COUNT(*) FROM api_tokens WHERE revoked = 0").fetchone()[0]
+            clients = conn.execute("SELECT COUNT(*) FROM oauth_clients WHERE revoked = 0").fetchone()[0]
+            last_run = conn.execute("SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1").fetchone()
+            alert_cfg = alerts.get_settings(conn)
+        return render(request, "settings.html", tokens=tokens, clients=clients, mythic=_mythic_state(),
+                      last_run=dict(last_run) if last_run else None, devices=svc.push.count(),
+                      alert_cfg=alert_cfg, running=running_version)
+
+    @app.get("/settings/mythic", response_class=HTMLResponse)
+    def settings_mythic(request: Request):
+        return render(request, "settings_mythic.html", mythic=_mythic_state(), journal=svc.mythic.journal(15),
+                      snippet=EXPORT_SNIPPET, **SETTINGS_BACK)
+
+    @app.get("/settings/sync", response_class=HTMLResponse)
+    def settings_sync(request: Request):
+        with db.tx() as conn:
+            runs = [dict(r) for r in conn.execute("SELECT * FROM sync_runs ORDER BY id DESC LIMIT 20")]
+        return render(request, "settings_sync.html", runs=runs, mythic_ready=svc.mythic.writer.configured,
+                      **SETTINGS_BACK)
+
+    @app.get("/settings/alerts", response_class=HTMLResponse)
+    def settings_alerts(request: Request):
+        with db.tx() as conn:
+            alert_cfg = alerts.get_settings(conn)
+            backfilled = conn.execute("SELECT value FROM app_settings WHERE key = 'mtgjson_backfill'").fetchone()
+        return render(request, "settings_alerts.html", alert_cfg=alert_cfg, devices=svc.push.count(),
+                      backfilled=backfilled[0] if backfilled else None, backfilling=svc.enricher.running_backfill,
+                      **SETTINGS_BACK)
 
     # --- actions ----------------------------------------------------------------------------------
 
@@ -555,9 +590,11 @@ def build_admin_app(svc: Services) -> FastAPI:
                        "ensuite chaque jour.")
 
     @app.post("/sync", dependencies=[Depends(check_csrf)])
-    async def sync_all():
+    async def sync_all(from_page: str = Form("")):
         started = sync.start_background(trigger="manual")
-        return back(ok="Synchronisation complète lancée.") if started else back(err="Une synchronisation est déjà en cours.")
+        target = "/settings/sync" if from_page == "settings" else "/"
+        return back(target, ok="Synchronisation complète lancée.") if started else \
+            back(target, err="Une synchronisation est déjà en cours.")
 
     @app.post("/tokens", dependencies=[Depends(check_csrf)])
     def create_token(request: Request, name: str = Form(...), allow_write: bool = Form(False)):
@@ -589,7 +626,7 @@ def build_admin_app(svc: Services) -> FastAPI:
         info = updates.status(settings)
         busy = info["pending_request"] or (info["status"] or {}).get("state") in updates.BUSY_STATES
         return render(request, "system.html", info=info, busy=busy, running=running_version,
-                      enrich=svc.enricher.status())
+                      enrich=svc.enricher.status(), **SETTINGS_BACK)
 
     @app.post("/system/enrich", dependencies=[Depends(check_csrf)])
     async def system_enrich():
@@ -645,7 +682,7 @@ def build_admin_app(svc: Services) -> FastAPI:
     def alert_settings(card_pct: float = Form(...), card_min_eur: float = Form(...), value_pct: float = Form(...)):
         with db.tx() as conn:
             alerts.set_settings(conn, alert_card_pct=card_pct, alert_card_min_eur=card_min_eur, alert_value_pct=value_pct)
-        return back("/prices", ok="Seuils d'alerte enregistrés.")
+        return back("/settings/alerts", ok="Seuils d'alerte enregistrés.")
 
     @app.post("/alerts/read", dependencies=[Depends(check_csrf)])
     def alerts_read():
@@ -657,15 +694,15 @@ def build_admin_app(svc: Services) -> FastAPI:
     async def alerts_test():
         note = {"title": "CardBrain", "body": "Les notifications fonctionnent sur cet appareil.", "url": "/prices"}
         sent = await asyncio.to_thread(svc.push.send, [note])
-        return back("/prices", ok=f"Notification de test envoyée à {sent} appareil(s).") if sent else \
-            back("/prices", err="Aucun appareil abonné : active d'abord les notifications.")
+        return back("/settings/alerts", ok=f"Notification de test envoyée à {sent} appareil(s).") if sent else \
+            back("/settings/alerts", err="Aucun appareil abonné : active d'abord les notifications.")
 
     @app.post("/prices/backfill", dependencies=[Depends(check_csrf)])
     async def prices_backfill():
         task = asyncio.create_task(svc.enricher.backfill_history(settings.data_dir))
         background.add(task)
         task.add_done_callback(background.discard)
-        return back("/prices", ok="Import de l'historique lancé (quelques minutes).")
+        return back("/settings/alerts", ok="Import de l'historique lancé (quelques minutes).")
 
     @app.get("/api/push/key")
     def push_key() -> JSONResponse:
@@ -703,11 +740,11 @@ def build_admin_app(svc: Services) -> FastAPI:
         try:
             status = await svc.mythic.writer.import_session(session)
         except MythicError as exc:
-            return back("/access", err=str(exc))
+            return back("/settings/mythic", err=str(exc))
         _save_mythic_state(status)
         if status.get("connected"):
-            return back("/access", ok=f"Connecté à Mythic Tools en tant que {status.get('username')}.")
-        return back("/access", err=status.get("message") or "Connexion à Mythic Tools non confirmée.")
+            return back("/settings/mythic", ok=f"Connecté à Mythic Tools en tant que {status.get('username')}.")
+        return back("/settings/mythic", err=status.get("message") or "Connexion à Mythic Tools non confirmée.")
 
     @app.post("/mythic/check", dependencies=[Depends(check_csrf)])
     async def mythic_check():
@@ -716,14 +753,14 @@ def build_admin_app(svc: Services) -> FastAPI:
         except MythicError as exc:
             status = {"connected": False, "message": str(exc)}
         _save_mythic_state(status)
-        return back("/access", ok=f"Connecté en tant que {status.get('username')}.") if status.get("connected") \
-            else back("/access", err=status.get("message") or "Non connecté.")
+        return back("/settings/mythic", ok=f"Connecté en tant que {status.get('username')}.") if status.get("connected") \
+            else back("/settings/mythic", err=status.get("message") or "Non connecté.")
 
     @app.post("/mythic/forget", dependencies=[Depends(check_csrf)])
     def mythic_forget():
         svc.mythic.writer.forget()
         _save_mythic_state({"connected": False, "message": "Session supprimée."})
-        return back("/access", ok="Session Mythic Tools supprimée de CardBrain.")
+        return back("/settings/mythic", ok="Session Mythic Tools supprimée de CardBrain.")
 
     @app.post("/drafts/{draft_id}/mythic", dependencies=[Depends(check_csrf)])
     async def draft_to_mythic(draft_id: int, privacy: str = Form("unlisted")):

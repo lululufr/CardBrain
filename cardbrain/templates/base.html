@@ -42,13 +42,9 @@
       <span>Prix</span>
       {% if unread_alerts %}<i class="dot" title="{{ unread_alerts }} alerte(s) non lue(s)"></i>{% endif %}
     </a>
-    <a href="/access" class="{{ 'active' if active == 'access' }}">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/></svg>
-      <span>Claude</span>
-    </a>
-    <a href="/system" class="{{ 'active' if active == 'system' }}">
+    <a href="/settings" class="{{ 'active' if active == 'settings' }}">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
-      <span>Système</span>
+      <span>Réglages</span>
       {% if update_state == "available" %}<i class="dot" title="Mise à jour disponible"></i>
       {% elif update_state in ("failed", "rolled_back") %}<i class="dot err" title="Problème de mise à jour"></i>{% endif %}
     </a>

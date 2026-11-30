@@ -1,6 +1,27 @@
 {% extends "base.html" %}
 {% from "_ui.html" import thumb %}
 {% block content %}
+{% macro link_form() %}
+<form method="post" action="/sources" class="field-row">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="url" name="url" required inputmode="url" autocomplete="off" placeholder="Lien Mythic Tools" aria-label="Lien Mythic Tools">
+  <button type="submit">Ajouter</button>
+</form>
+<p class="hint">Deck ou liste de collection partagé (« non répertorié » ou « public »). La synchronisation démarre aussitôt.</p>
+{% endmacro %}
+{% macro discover_form() %}
+{% if mythic_ready %}
+<form method="post" action="/discover">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <button type="submit" class="secondary small">Trouver tous mes decks et classeurs</button>
+</form>
+<p class="hint">Ajoute d'un coup tous tes decks et boîtes/classeurs, même privés, puis le refait chaque jour. Un élément que tu retires n'est pas réajouté.</p>
+{% else %}
+<p class="hint mt0">Connecte ton compte Mythic Tools pour tout trouver d'un coup, même les decks privés.
+  <a class="link" href="/settings/mythic">Connecter →</a></p>
+{% endif %}
+{% endmacro %}
+
 <section class="stats">
   <div class="stat"><b>{{ stats.unique_cards }}</b><span>cartes uniques</span></div>
   <div class="stat"><b>{{ stats.copies }}</b><span>exemplaires</span></div>
@@ -8,29 +29,44 @@
   <div class="stat"><b>{{ stats.sources }}</b><span>sources</span></div>
 </section>
 
-<section class="block">
-  <h2>Ajouter un deck ou un classeur</h2>
-  <form method="post" action="/sources" class="field-row">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <input type="url" name="url" required inputmode="url" autocomplete="off" placeholder="Lien Mythic Tools">
-    <button type="submit">Ajouter</button>
-  </form>
-  <p class="hint">Deck ou liste de collection partagé (« non répertorié » ou « public »). La synchronisation démarre aussitôt.</p>
-  {% if mythic_ready %}
-  <form method="post" action="/discover" class="mt10">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <button type="submit" class="secondary small">Trouver tous mes decks et classeurs</button>
-  </form>
-  <p class="hint">Avec la connexion Mythic : ajoute d'un coup tous tes decks et boîtes/classeurs, même privés, puis le refait chaque jour. Un élément que tu retires n'est pas réajouté.</p>
-  {% endif %}
-</section>
-
 <div class="block-head section-title">
   <h2>Decks et classeurs</h2>
-  <form method="post" action="/sync">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <button type="submit" class="secondary small">Tout synchroniser</button>
-  </form>
+  <div class="head-actions">
+    {% if sources %}
+    <form method="post" action="/sync">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" class="secondary small icon-btn" aria-label="Tout synchroniser" title="Tout synchroniser" {% if sync_running %}disabled{% endif %}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.6-4.5M4 4v3.5h3.5"/><path d="M4 13a8 8 0 0 0 14.6 4.5M20 20v-3.5h-3.5"/></svg>
+      </button>
+    </form>
+    {% endif %}
+    <details class="drawer">
+      <summary class="button small">+ Ajouter</summary>
+      <div class="drawer-panel" role="dialog" aria-label="Ajouter">
+        <p class="drawer-title">Ajouter</p>
+        <div class="add-option">
+          <h3>Un deck ou un classeur Mythic Tools</h3>
+          {{ link_form() }}
+        </div>
+        <div class="add-option">
+          <h3>Tous mes decks et classeurs</h3>
+          {{ discover_form() }}
+        </div>
+        <div class="add-option">
+          <h3>Un deck à partir d'une liste</h3>
+          <form method="post" action="/drafts" class="draft-form">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="text" name="name" required maxlength="120" placeholder="Nom du deck" aria-label="Nom du deck">
+            <input type="text" name="commander" placeholder="Commandant (nom anglais)" aria-label="Commandant">
+            <textarea name="decklist" rows="6" required placeholder="1 Sol Ring&#10;1 Brainstorm&#10;35 Island" aria-label="Liste des cartes"></textarea>
+            <button type="submit" class="small">Enregistrer le brouillon</button>
+          </form>
+          <p class="hint">Un brouillon, comme ceux que prépare Claude : analyse, entraînement, export Arena, création dans Mythic.</p>
+        </div>
+        <button type="button" class="secondary drawer-close">Fermer</button>
+      </div>
+    </details>
+  </div>
 </div>
 {% if sources %}
 <div class="rows">
@@ -49,20 +85,17 @@
   </a>
   {% endfor %}
 </div>
-{% else %}
-<p class="muted">Aucune source pour l'instant : colle un lien de deck ou de classeur ci-dessus.</p>
+{% if last_run %}
+<p class="hint"><a href="/settings/sync">Dernière synchronisation le {{ last_run.started_at|dt }} ·
+  <span class="{{ 'down' if last_run.status == 'error' else '' }}">{{ fr.status.get(last_run.status, last_run.status) }}</span> ›</a></p>
 {% endif %}
-
-<details class="help block">
-  <summary>Nouveau brouillon (coller une liste)</summary>
-  <form method="post" action="/drafts" class="draft-form">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <input type="text" name="name" required maxlength="120" placeholder="Nom du deck">
-    <input type="text" name="commander" placeholder="Commandant (nom anglais)">
-    <textarea name="decklist" rows="6" required placeholder="1 Sol Ring&#10;1 Brainstorm&#10;35 Island"></textarea>
-    <button type="submit" class="small">Enregistrer le brouillon</button>
-  </form>
-</details>
+{% else %}
+<section class="block">
+  <p class="mt0"><strong>Commence par ajouter un deck ou un classeur.</strong></p>
+  {{ link_form() }}
+  <div class="mt10">{{ discover_form() }}</div>
+</section>
+{% endif %}
 
 {% if drafts %}
 <h2 class="section-title">Decks préparés par Claude</h2>
@@ -78,21 +111,4 @@
   {% endfor %}
 </div>
 {% endif %}
-
-<h2 class="section-title">Synchronisations</h2>
-{% if runs %}
-<div class="rows">
-  {% for r in runs %}
-  <div class="row no-thumb">
-    <span class="minw0">
-      <span class="name">{{ r.started_at|dt }}</span>
-      <span class="sub">{{ fr.trigger.get(r.trigger, r.trigger) }} · {{ r.sources_ok }} réussie(s){% if r.sources_failed %}, {{ r.sources_failed }} en échec{% endif %}</span>
-      {% if r.message %}<span class="sub down">{{ r.message }}</span>{% endif %}
-    </span>
-    <span class="right"><span class="pill {{ 'pill-ok' if r.status == 'ok' else ('pill-info' if r.status == 'running' else 'pill-err') }}">{{ fr.status.get(r.status, r.status) }}</span></span>
-  </div>
-  {% endfor %}
-</div>
-<p class="hint">Synchronisation automatique : <code>{{ settings.sync_cron }}</code> ({{ settings.timezone }}).</p>
-{% else %}<p class="muted">Aucune synchronisation pour l'instant.</p>{% endif %}
 {% endblock %}

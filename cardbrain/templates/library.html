@@ -1,33 +1,40 @@
 {% extends "base.html" %}
 {% block title %}Cartes · CardBrain{% endblock %}
 {% block content %}
-<section class="block">
-  <form method="get" action="/library" class="field-row">
-    <input type="search" name="q" value="{{ q }}" autocomplete="off" autocapitalize="off" spellcheck="false"
-           enterkeyhint="search" placeholder="Nom, ou ex. otag:removal id<=ur" data-live>
-    <button type="submit">Chercher</button>
-  </form>
+<div class="searchbar">
+  <div class="field-row">
+    <form method="get" action="/library" class="field-row" role="search">
+      <input type="search" name="q" value="{{ q }}" autocomplete="off" autocapitalize="off" spellcheck="false"
+             enterkeyhint="search" placeholder="Nom, ou ex. otag:removal id<=ur" aria-label="Chercher dans mes cartes" data-live>
+      <button type="submit">Chercher</button>
+    </form>
+    <details class="drawer">
+      <summary class="button secondary icon-btn" aria-label="Syntaxe de recherche" title="Syntaxe de recherche">?</summary>
+      <div class="drawer-panel help" role="dialog" aria-label="Syntaxe de recherche">
+        <p class="drawer-title">Syntaxe de recherche</p>
+        <p class="hint mt0">Comme sur Scryfall, dans tes cartes. Combine les filtres avec des espaces.</p>
+        <table>
+          <tr><td><code>Anneau</code> <code>!"Sol Ring"</code></td><td>nom (français ou anglais), exact avec !</td></tr>
+          <tr><td><code>o:"piochez"</code> <code>o:/scry \d/</code></td><td>texte de la carte (français ou anglais), regex entre / /</td></tr>
+          <tr><td><code>t:créature</code> <code>t:elf</code></td><td>type</td></tr>
+          <tr><td><code>id&lt;=ur</code> <code>id:jund</code></td><td>identité couleur (jouable sous un commandant izzet…)</td></tr>
+          <tr><td><code>c:r</code> <code>c=ur</code> <code>c:m</code></td><td>couleurs : contient, exactement, multicolore</td></tr>
+          <tr><td><code>mv&lt;=3</code> <code>pow&gt;=4</code></td><td>valeur de mana, force, endurance</td></tr>
+          <tr><td><code>otag:ramp</code> <code>otag:board-wipe</code></td><td>rôle de la carte</td></tr>
+          <tr><td><code>kw:flying</code> <code>is:commander</code></td><td>mot-clé (anglais), propriétés</td></tr>
+          <tr><td><code>f:commander</code> <code>eur&lt;2</code></td><td>légalité, prix</td></tr>
+          <tr><td><code>in:binder</code> <code>deck:Jace</code> <code>qty&gt;=2</code></td><td>où sont les exemplaires</td></tr>
+          <tr><td><code>a or b</code> <code>-t:land</code> <code>( … )</code></td><td>ou, sauf, parenthèses</td></tr>
+          <tr><td><code>order:eur</code> <code>order:edhrec</code></td><td>tri par prix, popularité, cmc, qty…</td></tr>
+        </table>
+        <button type="button" class="secondary drawer-close">Fermer</button>
+      </div>
+    </details>
+  </div>
   <div class="chips">
     {% for label, query in chips %}<a class="chip {{ 'on' if q == query }}" href="/library?q={{ query|urlencode }}">{{ label }}</a>{% endfor %}
   </div>
-  <details class="help">
-    <summary>Syntaxe de recherche</summary>
-    <table>
-      <tr><td><code>Anneau</code> <code>!"Sol Ring"</code></td><td>nom (français ou anglais), exact avec !</td></tr>
-      <tr><td><code>o:"piochez"</code> <code>o:/scry \d/</code></td><td>texte de la carte (français ou anglais), regex entre / /</td></tr>
-      <tr><td><code>t:créature</code> <code>t:elf</code></td><td>type</td></tr>
-      <tr><td><code>id&lt;=ur</code> <code>id:jund</code></td><td>identité couleur (jouable sous un commandant izzet…)</td></tr>
-      <tr><td><code>c:r</code> <code>c=ur</code> <code>c:m</code></td><td>couleurs : contient, exactement, multicolore</td></tr>
-      <tr><td><code>mv&lt;=3</code> <code>pow&gt;=4</code></td><td>valeur de mana, force, endurance</td></tr>
-      <tr><td><code>otag:ramp</code> <code>otag:board-wipe</code></td><td>rôle de la carte</td></tr>
-      <tr><td><code>kw:flying</code> <code>is:commander</code></td><td>mot-clé (anglais), propriétés</td></tr>
-      <tr><td><code>f:commander</code> <code>eur&lt;2</code></td><td>légalité, prix</td></tr>
-      <tr><td><code>in:binder</code> <code>deck:Jace</code> <code>qty&gt;=2</code></td><td>où sont les exemplaires</td></tr>
-      <tr><td><code>a or b</code> <code>-t:land</code> <code>( … )</code></td><td>ou, sauf, parenthèses</td></tr>
-      <tr><td><code>order:eur</code> <code>order:edhrec</code></td><td>tri par prix, popularité, cmc, qty…</td></tr>
-    </table>
-  </details>
-</section>
+</div>
 
 <div id="results">{% include "library_results.html" %}</div>
 {% endblock %}

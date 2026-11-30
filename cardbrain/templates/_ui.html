@@ -8,6 +8,16 @@
 {%- else -%}<span class="{{ cls }} ph ph-{{ colors|ph }}" aria-hidden="true">{{ initial }}</span>{%- endif -%}
 {%- endmacro %}
 
+{# Section tabs: tabs = [(panel_id, label, count or none, dot), ...]; each panel is a .tab-panel with that id.
+   Without JS the links jump to the panels, all shown one after the other. #}
+{% macro tabbar(tabs, label="Sections") -%}
+<nav class="tabbar" data-tabs aria-label="{{ label }}">
+  {%- for id, title, count, dot in tabs %}
+  <a href="#{{ id }}">{{ title }}{% if count is not none %}<span class="count">{{ count }}</span>{% endif %}{% if dot %}<span class="dot-inline"></span>{% endif %}</a>
+  {%- endfor %}
+</nav>
+{%- endmacro %}
+
 {# A card row that opens the card sheet when the card is known (a plain row otherwise):
    {% call card_row(c.oracle_id, "row compact") %}…{% endcall %} #}
 {% macro card_row(oracle_id, cls="row") -%}

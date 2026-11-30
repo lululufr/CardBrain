@@ -63,7 +63,10 @@ async def test_session_import_status_create_add_delete(writer):
 
     added = await writer.add_cards(created["url"], "2 Island")
     assert added["added"] == 1 and added["collection"]["linked_to_collection"]
-    deleted = await writer.delete_deck(created["url"])
+    with pytest.raises(MythicError, match="pas « Autre deck » : suppression annulée"):
+        await writer.delete_deck(created["url"], expected_name="Autre deck")
+    assert not any(c[0] == "DELETE" for c in fake_mythic.STATE["calls"])
+    deleted = await writer.delete_deck(created["url"], expected_name="test cardbrain")
     assert deleted["deleted"] and deleted["cards_back_in_collection"]
     assert any(c[0] == "DELETE" and c[1].endswith("?keep_cards=true") for c in fake_mythic.STATE["calls"])
 
@@ -98,6 +101,20 @@ async def test_crash_after_creation_keeps_the_deck_url(writer):
     assert created["url"].endswith("/deck/newdeck") and created["error_after_create"] == "ValueError : ValueError"
 
 
+async def test_take_cards_from_another_deck(writer):
+    await writer.import_session(SESSION)
+    result = await writer.take_from_decks("https://mythic.tools/user/5V7gN6/deck/newdeck", [
+        {"name": "Sol Ring", "from_deck": "Jace", "quantity": 1},  # owned: no "In deck only" status
+        {"name": "Goblin Guide", "names": ["Goblin Guide", "Guide gobelin"], "from_deck": "Jace", "quantity": 1},
+    ])
+    assert result["taken"] == [{"name": "Goblin Guide", "from_deck": "Jace"}]
+    assert [f["name"] for f in result["failed"]] == ["Sol Ring"] and "In deck only" in result["failed"][0]["error"]
+    put = [c for c in fake_mythic.STATE["calls"] if c[0] == "PUT" and c[1].startswith("/user/lists/42/collection?")]
+    assert len(put) == 1
+    # the other deck keeps the card, unowned (not Mythic's remembered default, a proxy)
+    assert put[0][2]["cards"][0]["source_mode"] == "unlink" and put[0][2]["cards"][0]["new"]["list_card_id"] == 9001
+
+
 async def test_unexpected_browser_error_is_readable(tmp_path):
     async def hook(ctx):
         raise KeyError("x")
@@ -121,8 +138,13 @@ async def test_bad_deck_url_is_rejected(writer):
 
 class FakeWriter:
     def __init__(self):
-        self.created, self.added, self.deleted = [], [], []
+        self.created, self.added, self.deleted, self.taken = [], [], [], []
         self.configured = True
+
+    async def take_from_decks(self, url, moves, source_mode="unlink"):
+        self.taken.append((url, moves, source_mode))
+        return {"url": url, "taken": [{"name": m["name"], "from_deck": m["from_deck"]} for m in moves],
+                "failed": [], "source_mode": source_mode}
 
     async def create_deck(self, **kw):
         self.created.append(kw)
@@ -146,8 +168,9 @@ class FakeWriter:
         self.added.append((url, text))
         return {"url": url, "added": text.count("\n") + 1, "failed_cards": []}
 
-    async def delete_deck(self, url):
+    async def delete_deck(self, url, expected_name=None):
         self.deleted.append(url)
+        self.expected_names = [*getattr(self, "expected_names", []), expected_name]
         return {"deleted": True, "url": url, "cards_back_in_collection": True}
 
     async def status(self):
@@ -176,11 +199,11 @@ async def test_ops_push_draft_logs_links_and_syncs(db, svc):
         assert conn.execute("SELECT COUNT(*) FROM sources WHERE url = ?", (result["url"],)).fetchone()[0] == 1
     assert ops.journal()[0]["action"] == "create_deck"
 
-    # Only decks CardBrain created can be deleted.
-    with pytest.raises(MythicError, match="que les decks"):
+    # Only decks of the user's account; one CardBrain created needs no name (its journal has it).
+    with pytest.raises(MythicError, match="pas dans ton compte"):
         await ops.delete_deck("https://mythic.tools/user/5V7gN6/deck/someoneelse")
     await ops.delete_deck(result["url"])
-    assert fake.deleted == [result["url"]]
+    assert fake.deleted == [result["url"]] and fake.expected_names == ["Mon deck"]
 
 
 async def test_ops_partial_creation_is_logged_and_blocks_duplicates(db, svc):
@@ -209,6 +232,52 @@ async def test_ops_partial_creation_is_logged_and_blocks_duplicates(db, svc):
     with pytest.raises(MythicError, match="existe déjà dans Mythic Tools"):
         await ops.push_draft(twin["id"])
     assert len(fake.created) == 1
+
+
+async def test_ops_take_from_other_decks_only_when_asked(db, svc, fetcher):
+    from cardbrain import store
+    from cardbrain.mythic.links import parse_link
+
+    from .conftest import DECK_URL, GOBLIN, LIST_URL, card
+
+    # 2 Goblin Guide in the binder, one of them linked to the Jace deck: 1 free, 1 takeable from Jace.
+    fetcher.payloads[LIST_URL]["list"]["cards"][1]["list_card_ids"] = [101, 102]
+    linked = card("Goblin Guide", **GOBLIN)
+    linked["collection"] = {"in": True, "from": {"id": 7999877, "name": "Classeur", "holding_id": 101},
+                            "homes": [{"id": 7999877, "name": "Classeur", "holding_id": 101}]}
+    fetcher.payloads[DECK_URL]["lists"]["main"]["grouped_cards"].append({"type": "Creature", "cards": [linked]})
+    with db.tx() as conn:
+        store.add_source(conn, parse_link(DECK_URL))
+        store.add_source(conn, parse_link(LIST_URL))
+    await svc.sync.run(trigger="test")
+
+    fake = FakeWriter()
+    ops = MythicOps(db, fake, svc.analyzer, svc.sync)
+    lines = "Commander\n1 Jace, Test\nDeck\n2 Goblin Guide"
+    with db.tx() as conn:
+        plain = drafts.save(conn, name="Gobelins", commander="Jace, Test", decklist=lines)
+        asked = drafts.save(conn, name="Gobelins bis", commander="Jace, Test", decklist=lines)
+
+    preview = await ops.preview_draft(plain["id"])
+    assert preview["from_other_decks"]["moves"] == [{"name": "Goblin Guide", "quantity": 1, "from_deck": "Jace"}]
+    assert preview["take_from_decks"] is False and "1 Goblin Guide" in preview["shopping"]["cards"]
+    assert "1 Goblin Guide" not in (await ops.preview_draft(asked["id"], take_from_decks=True))["shopping"]["cards"]
+
+    await ops.push_draft(plain["id"])
+    assert fake.taken == []  # the user did not ask: nothing leaves the Jace deck
+
+    result = await ops.push_draft(asked["id"], take_from_decks=True)
+    url, moves, mode = fake.taken[0]
+    assert url == result["url"] and mode == "unlink"
+    assert moves[0]["from_deck"] == "Jace" and moves[0]["names"][0] == "Goblin Guide"
+    assert result["from_other_decks"]["taken"] == [{"name": "Goblin Guide", "from_deck": "Jace"}]
+    assert ops.journal()[0]["action"] == "take_from_decks" and ops.journal()[0]["status"] == "ok"
+
+    # An existing deck: only cards not linked yet are candidates, and here no other deck holds them.
+    jace = await ops.preview_take("Jace")
+    assert jace["ready"] is False and jace["moves"] == []
+    with pytest.raises(MythicError, match="Aucune carte"):
+        await ops.take_from_decks("Jace")
 
 
 async def test_ops_add_cards_to_synced_deck(db, svc):
@@ -265,6 +334,14 @@ async def test_mcp_tools_preview_first_and_require_write_scope(svc, db):
         assert done["done"]["url"].endswith("/abc123") and len(fake.created) == 1
         status = call(read, "mythic_status", {})
         assert status["connected"] and status["can_write"] is False and status["recent_changes"]
+        assert "Aucun deck synchronisé" in call(read, "mythic_take_from_decks", {"deck": "Jace"})["error"]
+        denied = call(read, "mythic_take_from_decks", {"deck": "Jace", "cards": ["Sol Ring"], "confirm": True})
+        assert "permission de lecture" in denied["error"] and fake.taken == []
+        nouveau = call(read, "mythic_delete_deck", {"deck": "https://mythic.tools/user/5V7gN6/deck/6tQZri"})
+        assert nouveau["preview"]["name"] == "Nouveau" and nouveau["preview"]["confirm_with"]["deck_name"] == "Nouveau"
+        denied = call(read, "mythic_delete_deck", {"deck": "https://mythic.tools/user/5V7gN6/deck/6tQZri",
+                                                   "deck_name": "Nouveau", "confirm": True})
+        assert "permission de lecture" in denied["error"] and fake.deleted == []
 
 
 async def test_ops_update_deck_rebuilds_and_returns_cards(db, svc):
@@ -291,6 +368,45 @@ async def test_ops_update_deck_rebuilds_and_returns_cards(db, svc):
     assert done["url"] in urls and first["url"] not in urls
     # the rebuilt deck is still recognised as CardBrain's (it can be deleted or updated again)
     assert (await ops.delete_deck(done["url"]))["deleted"]
+
+
+async def test_ops_delete_or_replace_a_deck_the_user_built(db, svc):
+    from cardbrain import store
+    from cardbrain.mythic.links import parse_link
+
+    from .conftest import DECK_URL
+
+    with db.tx() as conn:
+        store.add_source(conn, parse_link(DECK_URL))
+    await svc.sync.run(trigger="test")
+    fake = FakeWriter()
+    ops = MythicOps(db, fake, svc.analyzer, svc.sync)
+
+    preview = await ops.preview_delete("Jace")
+    assert (preview["name"], preview["deck_url"], preview["created_by_cardbrain"]) == ("Jace", DECK_URL, False)
+    assert preview["cards"] and preview["confirm_with"] == {"confirm": True, "deck_name": "Jace"}
+    for wrong in (None, "Jace 2"):  # a deck CardBrain did not create needs its exact name back
+        with pytest.raises(MythicError, match="deck_name = « Jace »"):
+            await ops.delete_deck("Jace", deck_name=wrong)
+    assert fake.deleted == []
+
+    # A deck of the account that CardBrain does not sync: found by the discovery, named from it.
+    nouveau = await ops.preview_delete("https://mythic.tools/user/5V7gN6/deck/6tQZri")
+    assert nouveau["name"] == "Nouveau" and nouveau["cards"] is None
+
+    # Replacing the user's deck with an edited draft (removals included).
+    with db.tx() as conn:
+        d = drafts.save(conn, name="Jace v2", commander="Jace, Test", decklist="Commander\n1 Jace, Test\nDeck\n1 Goblin Guide")
+    up = await ops.preview_update(d["id"], deck="Jace")
+    assert up["ready"] and up["replaces_deck"] == "Jace" and up["confirm_with"] == {"deck_name": "Jace"}
+    assert "1 Goblin Guide (main)" in up["added"] and "1 Sol Ring (main)" in up["removed"]
+    with pytest.raises(MythicError, match="deck_name"):
+        await ops.update_deck(d["id"], deck="Jace")
+    done = await ops.update_deck(d["id"], deck="Jace", deck_name="jace")
+    assert fake.deleted == [DECK_URL] and fake.expected_names == ["Jace"] and fake.created[0]["name"] == "Jace v2"
+    with db.tx() as conn:
+        assert drafts.get(conn, d["id"])["mythic_url"] == done["url"]
+        assert conn.execute("SELECT 1 FROM sources WHERE url = ?", (DECK_URL,)).fetchone() is None
 
 
 async def test_ops_discovery_adds_new_sources_and_respects_removals(db, svc):

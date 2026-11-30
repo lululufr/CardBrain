@@ -12,6 +12,8 @@
   --info: #3b62c4;
   --radius: 12px;
   --nav-h: 60px;
+  --top-h: 56px;                                        /* top bar height, sticky bars sit right under it */
+  --top: calc(var(--top-h) + env(safe-area-inset-top));
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -55,7 +57,7 @@ h2 { font-size: 13px; margin: 0 0 10px; font-weight: 600; color: var(--muted); t
 
 /* --- header & navigation ---------------------------------------------------------------------- */
 .topbar { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 10px;
-          padding: calc(10px + env(safe-area-inset-top)) 16px 10px; background: var(--bg);
+          min-height: var(--top); padding: env(safe-area-inset-top) 16px 0; background: var(--bg);
           border-bottom: 1px solid var(--border); }
 .brand { font-weight: 700; font-size: 17px; letter-spacing: -.01em; }
 .brand span { color: var(--accent); }
@@ -64,7 +66,7 @@ h2 { font-size: 13px; margin: 0 0 10px; font-weight: 600; color: var(--muted); t
 .back svg { flex: none; width: 24px; height: 24px; }
 .back span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbar .spacer { flex: 1; }
-.nav { position: fixed; inset: auto 0 0 0; z-index: 20; display: grid; grid-template-columns: repeat(5, 1fr);
+.nav { position: fixed; inset: auto 0 0 0; z-index: 20; display: grid; grid-template-columns: repeat(4, 1fr);
        height: calc(var(--nav-h) + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom);
        background: var(--surface); border-top: 1px solid var(--border); }
 .nav a { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -136,6 +138,10 @@ form { margin: 0; }
 
 .chips { display: flex; gap: 6px; overflow-x: auto; padding-top: 10px; scrollbar-width: none; }
 .chips::-webkit-scrollbar { display: none; }
+/* Faded edges show that the row scrolls (classes set by app.js from the scroll position). */
+.fade-r { mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); }
+.fade-l { mask-image: linear-gradient(to left, #000 calc(100% - 40px), transparent); }
+.fade-l.fade-r { mask-image: linear-gradient(to right, transparent, #000 40px, #000 calc(100% - 40px), transparent); }
 .chip { flex: none; padding: 6px 11px; border-radius: 999px; border: 1px solid var(--border); font-size: 13px;
         white-space: nowrap; }
 .chip.on { border-color: var(--accent); color: var(--accent); }
@@ -325,4 +331,67 @@ html.sheet-open { overflow: hidden; }
 .card-head .right { padding-top: 3px; }
 @keyframes sheet-up { from { transform: translateY(32px); opacity: .5; } to { transform: none; opacity: 1; } }
 @media (min-width: 700px) { .sheet-panel { max-width: 640px; border-radius: 16px; padding-bottom: 16px; } }
-@media (prefers-reduced-motion: reduce) { .sheet-panel { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .sheet-panel, .drawer[open] > .drawer-panel { animation: none; } }
+
+/* --- section tabs (deck, draft, prices): every panel shows without JS, app.js keeps one at a time --- */
+.tabbar { position: sticky; top: var(--top); z-index: 9; display: flex; gap: 2px; overflow-x: auto;
+          scrollbar-width: none; margin: 0 -16px 14px; padding: 0 10px; background: var(--bg);
+          border-bottom: 1px solid var(--border); }
+.tabbar::-webkit-scrollbar { display: none; }
+.tabbar a { flex: none; position: relative; display: flex; align-items: center; gap: 5px; min-height: 46px;
+            padding: 0 10px; color: var(--muted); font-weight: 600; font-size: 14px; white-space: nowrap; }
+.tabbar a[aria-selected="true"] { color: var(--text); }
+.tabbar a[aria-selected="true"]::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -1px;
+                                         height: 2px; border-radius: 2px; background: var(--accent); }
+.tabbar .count { color: var(--muted); font-weight: 500; font-size: 12px; font-variant-numeric: tabular-nums; }
+.tabbar .dot-inline { margin: 0; }
+.tab-panel[hidden] { display: none; }
+.tab-panel > .section-title:first-child { margin-top: 0; }
+
+/* --- drawer: a <details> whose content opens as a bottom sheet (works without JS: tap outside to close) --- */
+.drawer > summary { list-style: none; cursor: pointer; }
+.drawer > summary::-webkit-details-marker { display: none; }
+.drawer[open] > summary::before { content: ""; position: fixed; inset: 0; z-index: 59; background: rgba(0, 0, 0, .45);
+                                  cursor: default; }
+.drawer[open] > .drawer-panel { position: fixed; left: 0; right: 0; bottom: 0; z-index: 60; max-height: 88vh;
+  max-height: 88dvh; overflow-y: auto; overscroll-behavior: contain; background: var(--surface); color: var(--text);
+  border-radius: 16px 16px 0 0; padding: 8px 16px calc(16px + env(safe-area-inset-bottom)); text-align: left;
+  font-size: 15px; font-weight: 400; white-space: normal; cursor: auto; animation: sheet-up .2s ease-out; }
+.drawer-panel::before { content: ""; display: block; width: 36px; height: 4px; border-radius: 2px;
+                        background: var(--border); margin: 0 auto 12px; }
+.drawer-title { font-size: 17px; font-weight: 650; margin: 0 0 12px; }
+.drawer-close { width: 100%; margin-top: 16px; }
+html:has(.drawer[open]) { overflow: hidden; }
+@media (min-width: 700px) {
+  .drawer[open] > .drawer-panel { left: 50%; right: auto; bottom: auto; top: 50%; transform: translate(-50%, -50%);
+    width: min(560px, calc(100vw - 32px)); border-radius: 16px; animation: none; }
+}
+.add-option + .add-option { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 16px; }
+.add-option h3 { font-size: 15px; margin: 0 0 8px; }
+
+/* --- buttons with an icon only ------------------------------------------------------------------ */
+.icon-btn { min-width: 44px; padding: 0 10px; }
+.icon-btn svg { width: 18px; height: 18px; }
+.small.icon-btn { min-width: 36px; padding: 0 8px; }
+.head-actions { display: flex; gap: 6px; align-items: center; }
+
+/* --- library search bar, stuck under the top bar ------------------------------------------------ */
+.searchbar { position: sticky; top: var(--top); z-index: 9; margin: -14px -16px 12px; padding: 10px 16px 0;
+             background: var(--bg); border-bottom: 1px solid var(--border); }
+.searchbar .chips { padding-bottom: 10px; }
+.searchbar > .field-row > form { flex: 1 1 auto; min-width: 0; }
+.searchbar .field-row > input { min-width: 0; }
+.page-title { font-size: 24px; margin: 4px 2px 0; }
+.page-intro { margin: 6px 2px 0; }
+.page-title + .rows, .page-intro + .block, .page-title + .block { margin-top: 14px; }
+.searchbar:has(.drawer[open]) { z-index: 61; }   /* its drawer must cover the bottom navigation */
+
+/* --- settings hub ------------------------------------------------------------------------------- */
+.setting { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: 12px; align-items: center;
+           padding: 10px 12px; min-height: 60px; }
+.setting .ico { width: 36px; height: 36px; border-radius: 10px; display: flex; align-items: center;
+                justify-content: center; background: var(--accent-soft); color: var(--accent); }
+.setting .ico svg { width: 20px; height: 20px; }
+.chev { width: 18px; height: 18px; color: var(--muted); }
+.setting .dot-inline { margin: 0 0 0 6px; }
+.setting .dot-inline.err { background: var(--down); }

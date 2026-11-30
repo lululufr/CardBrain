@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Synchronisation · CardBrain{% endblock %}
+{% block content %}
+<h1 class="page-title">Synchronisation</h1>
+<section class="block">
+  <p class="small mt0">Automatique chaque jour : <code>{{ settings.sync_cron }}</code> ({{ settings.timezone }}),
+    et à chaque ajout de lien.{% if mythic_ready %} Les nouveaux decks et classeurs de ton compte Mythic sont ajoutés en même temps.{% endif %}</p>
+  <form method="post" action="/sync" class="actions">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="from_page" value="settings">
+    <button type="submit" class="small" {% if sync_running %}disabled{% endif %}>Tout synchroniser maintenant</button>
+  </form>
+</section>
+
+<h2 class="section-title">Historique</h2>
+{% if runs %}
+<div class="rows">
+  {% for r in runs %}
+  <div class="row no-thumb">
+    <span class="minw0">
+      <span class="name">{{ r.started_at|dt }}</span>
+      <span class="sub">{{ fr.trigger.get(r.trigger, r.trigger) }} · {{ r.sources_ok }} réussie(s){% if r.sources_failed %}, {{ r.sources_failed }} en échec{% endif %}</span>
+      {% if r.message %}<span class="sub down">{{ r.message }}</span>{% endif %}
+    </span>
+    <span class="right"><span class="pill {{ 'pill-ok' if r.status == 'ok' else ('pill-info' if r.status == 'running' else 'pill-err') }}">{{ fr.status.get(r.status, r.status) }}</span></span>
+  </div>
+  {% endfor %}
+</div>
+{% else %}<p class="muted small">Aucune synchronisation pour l'instant.</p>{% endif %}
+{% endblock %}

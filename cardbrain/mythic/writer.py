@@ -159,16 +159,19 @@ class MythicWriter:
 
     # --- browser lifecycle ---------------------------------------------------------------------
 
-    async def _run(self, fn):
-        """Open the private profile, run `fn(page)`, close. One operation at a time."""
+    async def _run(self, fn, desktop: bool = False):
+        """Open the private profile, run `fn(page)`, close. One operation at a time.
+
+        `desktop`: a wide, mouse-driven window, for screens Mythic only offers there (the card hover preview)."""
         async with self._lock:
             self.profile_dir.mkdir(parents=True, exist_ok=True)
             pw: Playwright = await async_playwright().start()
             ctx: BrowserContext | None = None
+            screen = ({"viewport": {"width": 1440, "height": 1000}, "is_mobile": False, "has_touch": False} if desktop
+                      else {"viewport": {"width": 430, "height": 932}, "is_mobile": True, "has_touch": True})
             try:
                 ctx = await pw.chromium.launch_persistent_context(
-                    str(self.profile_dir), headless=self.headless, locale="en-US",
-                    viewport={"width": 430, "height": 932}, is_mobile=True, has_touch=True,
+                    str(self.profile_dir), headless=self.headless, locale="en-US", **screen,
                 )
                 if self.context_hook:
                     await self.context_hook(ctx)
@@ -276,7 +279,7 @@ class MythicWriter:
 
     async def _ensure_logged(self, page: Page) -> None:
         if "/login" in page.url:
-            raise NotLoggedIn("Session Mythic Tools expirée : reconnecte CardBrain depuis l'interface (onglet Claude).")
+            raise NotLoggedIn("Session Mythic Tools expirée : reconnecte CardBrain depuis l'interface (Réglages → Mythic Tools).")
 
     # --- authenticated reading -----------------------------------------------------------------
 
@@ -330,7 +333,7 @@ class MythicWriter:
                     await asyncio.gather(*pending)
             user = await page.evaluate("() => { try { return JSON.parse(localStorage.getItem('user') || '{}').userData || null } catch { return null } }")
             if not user or not user.get("id"):
-                raise NotLoggedIn("Session Mythic Tools expirée : reconnecte CardBrain depuis l'interface (onglet Claude).")
+                raise NotLoggedIn("Session Mythic Tools expirée : reconnecte CardBrain depuis l'interface (Réglages → Mythic Tools).")
             return parse_discovery(int(user["id"]), captured)
         return await self._run(run)
 
@@ -413,6 +416,60 @@ class MythicWriter:
             return {"url": deck_url, **await self._link_collection(page)}
         return await self._run(run)
 
+    async def take_from_decks(self, deck_url: str, moves: list[dict[str, Any]],
+                              source_mode: str = "unlink") -> dict[str, Any]:
+        """Give cards of this deck the copies sitting in other decks: for each move {name, names?, from_deck,
+        quantity}, Collection Status of the card → Take from another deck → the copy in `from_deck`. The slot
+        in the other deck is left unowned ("unlink", it shows there as to buy) or as a proxy ("leave_proxy")."""
+        if not DECK_URL.match(deck_url):
+            raise MythicError("Lien de deck Mythic Tools invalide.")
+        if source_mode not in ("unlink", "leave_proxy"):
+            raise MythicError("source_mode : unlink ou leave_proxy")
+
+        async def run(page: Page):
+            await page.goto(deck_url, wait_until="networkidle")
+            await self._ensure_logged(page)
+            taken, failed = [], []
+            for move in moves:
+                for _ in range(max(1, int(move.get("quantity") or 1))):
+                    item = {"name": move["name"], "from_deck": move["from_deck"]}
+                    try:
+                        await self._take_one(page, move, source_mode)
+                        taken.append(item)
+                    except Exception as exc:  # one card must not stop the others; the page is reset
+                        if not isinstance(exc, (MythicError, PlaywrightTimeout)):
+                            log.exception("take from deck failed for %s", move["name"])
+                        failed.append({**item, "error": _first_line(exc)})
+                        await page.goto(deck_url, wait_until="networkidle")
+                        break
+            return {"url": deck_url, "taken": taken, "failed": failed, "source_mode": source_mode}
+        return await self._run(run, desktop=True)
+
+    async def _take_one(self, page: Page, move: dict[str, Any], source_mode: str) -> None:
+        names = [n for n in dict.fromkeys(move.get("names") or [move["name"]]) if n]
+        name_re = re.compile(r"^\s*(?:" + "|".join(re.escape(n) for n in names) + r")\s*$")
+        await page.get_by_text(name_re).first.hover()
+        try:  # the hover preview shows the card's collection status; "In deck only" opens Collection Status
+            await page.locator("div:has(> span:text-is('In deck only')) > button").first.click(timeout=8000)
+        except PlaywrightTimeout as exc:
+            raise MythicError("statut « In deck only » absent (carte déjà prise dans la collection, ou aucun "
+                              "exemplaire dans un autre deck)") from exc
+        await page.locator("button:has(input[name=main_option][value=use_from_deck])").first.click(timeout=10000)
+        deck_name = re.compile(r"^\s*" + re.escape(move["from_deck"]) + r"\s*$")
+        tile = page.locator("div.cursor-pointer.rounded-lg").filter(has=page.locator("div", has_text=deck_name))
+        try:
+            await tile.first.click(timeout=15000)
+        except PlaywrightTimeout as exc:
+            raise MythicError(f"aucun exemplaire proposé dans le deck « {move['from_deck']} »") from exc
+        await page.locator(f"input[name=source_mode][value={source_mode}]").first.check()
+        async with page.expect_response(
+            lambda r: re.search(r"/user/lists/\d+/collection(\?|$)", r.url) is not None and r.request.method == "PUT"
+        ) as info:
+            await page.locator("button:not([disabled])").filter(has_text=re.compile(r"^\s*Save\s*$")).last.click()
+        resp = await info.value
+        if not resp.ok:
+            raise MythicError(f"refusé par Mythic Tools (HTTP {resp.status})")
+
     async def _link_collection_safe(self, page: Page) -> dict[str, Any]:
         """The deck exists at this point: a failed link must not hide that, report it instead."""
         try:
@@ -449,13 +506,26 @@ class MythicWriter:
             pass
         return {"linked_to_collection": True, "pull_list_url": pull_list}
 
-    async def delete_deck(self, deck_url: str) -> dict[str, Any]:
+    async def delete_deck(self, deck_url: str, expected_name: str | None = None) -> dict[str, Any]:
+        """Delete a deck, its linked cards going back to their boxes/binders. With `expected_name`, the deck page
+        must carry that name (page title "<name> | Mythic Tools"), otherwise nothing is deleted."""
         if not DECK_URL.match(deck_url):
             raise MythicError("Lien de deck Mythic Tools invalide.")
 
         async def run(page: Page):
             await page.goto(deck_url, wait_until="networkidle")
             await self._ensure_logged(page)
+            if expected_name:
+                try:  # the app first shows a generic "Deck | Mythic Tools" title, then the deck's name
+                    await page.wait_for_function(
+                        "() => / \\| Mythic Tools$/.test(document.title) && !document.title.startsWith('Deck |')",
+                        timeout=15000)
+                except PlaywrightTimeout:
+                    pass
+                shown = (await page.title()).rsplit(" | Mythic Tools", 1)[0].strip()
+                if shown.casefold() != expected_name[:100].strip().casefold():
+                    raise MythicError(f"La page ouverte est le deck « {shown} », pas « {expected_name} » : "
+                                      "suppression annulée.")
             await page.locator("button:has(svg.fa-ellipsis-vertical)").first.click()
             await page.locator("button").filter(has_text=re.compile(r"^\s*Delete\s*$")).first.click()
             await page.get_by_placeholder(re.compile("to confirm", re.I)).fill("delete")

@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Réglages · CardBrain{% endblock %}
+{% block content %}
+{% macro row(href, title, sub, icon, dot="") %}
+<a class="row setting" href="{{ href }}">
+  <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{{ icon|safe }}</svg></span>
+  <span class="minw0">
+    <span class="name">{{ title }}{% if dot %}<span class="dot-inline {{ dot }}"></span>{% endif %}</span>
+    <span class="sub">{{ sub }}</span>
+  </span>
+  <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+</a>
+{% endmacro %}
+<h1 class="page-title">Réglages</h1>
+
+<h2 class="section-title">Connexions</h2>
+<div class="rows">
+  {{ row("/access", "Claude",
+         "Connecteur claude.ai · " ~ tokens ~ " jeton" ~ ("s" if tokens > 1 else "") ~ " · " ~ clients ~ " application" ~ ("s" if clients > 1 else ""),
+         '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/>') }}
+  {% if mythic.connected %}{% set mythic_sub = "Connecté en tant que " ~ mythic.username %}
+  {% elif mythic.configured %}{% set mythic_sub = "Connexion à vérifier" %}
+  {% else %}{% set mythic_sub = "Non connecté" %}{% endif %}
+  {{ row("/settings/mythic", "Mythic Tools", mythic_sub,
+         '<rect x="7" y="3" width="11" height="15" rx="2"/><path d="M4 7v12a2 2 0 0 0 2 2h10"/>',
+         "err" if mythic.configured and not mythic.connected else "") }}
+</div>
+
+<h2 class="section-title">Données</h2>
+<div class="rows">
+  {% if last_run %}{% set sync_sub = "Dernière le " ~ (last_run.started_at|dt) ~ " · " ~ fr.status.get(last_run.status, last_run.status) %}
+  {% else %}{% set sync_sub = "Aucune synchronisation pour l'instant" %}{% endif %}
+  {{ row("/settings/sync", "Synchronisation", sync_sub,
+         '<path d="M20 11a8 8 0 0 0-14.6-4.5M4 4v3.5h3.5"/><path d="M4 13a8 8 0 0 0 14.6 4.5M20 20v-3.5h-3.5"/>',
+         "err" if last_run and last_run.status == "error" else "") }}
+  {{ row("/settings/alerts", "Alertes de prix",
+         devices ~ " appareil" ~ ("s" if devices > 1 else "") ~ " notifié" ~ ("s" if devices > 1 else "")
+         ~ " · seuil " ~ ("%g"|format(alert_cfg.alert_card_pct|round(1)))|replace(".", ",") ~ " % par jour",
+         '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20a2 2 0 0 0 4 0"/>') }}
+</div>
+
+<h2 class="section-title">Application</h2>
+<div class="rows">
+  {% if update_state == "available" %}{% set sys_sub = "Mise à jour disponible" %}{% set sys_dot = "on" %}
+  {% elif update_state in ("failed", "rolled_back") %}{% set sys_sub = "Problème de mise à jour" %}{% set sys_dot = "err" %}
+  {% else %}{% set sys_sub = "Version " ~ running.commit ~ " · mises à jour, données Scryfall" %}{% set sys_dot = "" %}{% endif %}
+  {{ row("/system", "Système", sys_sub,
+         '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+         sys_dot) }}
+</div>
+{% endblock %}

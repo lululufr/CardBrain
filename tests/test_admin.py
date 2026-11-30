@@ -130,3 +130,58 @@ async def test_card_sheet_back_links_and_actions_menu(svc, db):
     with db.tx() as conn:  # the UI-only fields stay out of the MCP price tools
         assert all("oracle_id" not in c and "colors" not in c for c in prices.most_valuable(conn))
         assert all(c.get("oracle_id") for c in prices.most_valuable(conn, images=True))
+
+
+def test_settings_hub_and_pages(admin):
+    nav = admin.get("/").text
+    assert 'href="/settings"' in nav and ">Réglages<" in nav and 'href="/system" class' not in nav  # 4 tabs
+    hub = admin.get("/settings").text
+    for href in ("/access", "/settings/mythic", "/settings/sync", "/settings/alerts", "/system"):
+        assert f'href="{href}"' in hub
+    assert "Non connecté" in hub and "Aucune synchronisation" in hub
+    for path, marker in (("/settings/mythic", "Enregistrer la session"), ("/settings/sync", "Tout synchroniser maintenant"),
+                         ("/settings/alerts", "Activer les notifications"), ("/access", "Créer un jeton"),
+                         ("/system", "Mises à jour")):
+        page = admin.get(path).text
+        assert marker in page and 'class="back" href="/settings"' in page, path
+        assert '<a href="/settings" class="active">' in page, path  # the Réglages tab stays lit
+    assert "Enregistrer la session" not in admin.get("/access").text  # Mythic moved out of the Claude page
+    csrf = admin.cookies["cb_csrf"]
+    resp = admin.post("/mythic/forget", data={"csrf": csrf}, follow_redirects=False)
+    assert resp.headers["location"] == "/settings/mythic?ok=Session+Mythic+Tools+supprim%C3%A9e+de+CardBrain."
+    resp = admin.post("/sync", data={"csrf": csrf, "from_page": "settings"}, follow_redirects=False)
+    assert resp.headers["location"].startswith("/settings/sync?")
+    resp = admin.post("/alerts/settings", data={"csrf": csrf, "card_pct": "12", "card_min_eur": "2", "value_pct": "4"},
+                      follow_redirects=False)
+    assert resp.headers["location"].startswith("/settings/alerts?")
+
+
+def test_home_add_drawer_and_empty_state(admin):
+    home = admin.get("/").text
+    assert '<details class="drawer">' in home and "+ Ajouter" in home and "Un deck à partir d'une liste" in home
+    assert "Commence par ajouter un deck" in home and "Synchronisations" not in home
+    assert 'href="/settings/mythic"' in home  # not connected: discovery points to the Mythic settings
+
+
+async def test_section_tabs(svc, db):
+    from cardbrain import store
+    from cardbrain.mythic.links import parse_link
+
+    from .conftest import DECK_URL, LIST_URL
+
+    with db.tx() as conn:
+        store.add_source(conn, parse_link(DECK_URL))
+        store.add_source(conn, parse_link(LIST_URL))
+    await svc.sync.run(trigger="test")
+    with TestClient(build_admin_app(svc), base_url="https://admin.example.internal") as client:
+        deck = client.get("/sources/1").text
+        assert 'class="tabbar" data-tabs' in deck and 'href="#cards"' in deck and 'id="cards"' in deck
+        assert deck.count('id="shopping"') <= 1  # the panel id is not reused by the copyable list
+        binder = client.get("/sources/2").text
+        assert "data-tabs" not in binder and 'id="cards"' in binder  # a binder has a single section
+        prices = client.get("/prices").text
+        for panel in ("overview", "movers", "wishlist", "alerts"):
+            assert f'href="#{panel}"' in prices and f'id="{panel}"' in prices
+        assert "Activer les notifications" not in prices and 'href="/settings/alerts"' in prices
+        home = client.get("/").text
+        assert "Dernière synchronisation le" in home and 'href="/settings/sync"' in home

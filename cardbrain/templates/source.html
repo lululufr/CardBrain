@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_ui.html" import thumb, card_row %}
+{% from "_ui.html" import thumb, card_row, tabbar %}
 {% block title %}{{ src.name }} · CardBrain{% endblock %}
 {% block content %}
 {% set a = analysis %}
@@ -42,25 +42,37 @@
   {% endif %}
 </section>
 
-{% if shopping and shopping.cards %}
-<section class="block">
-  <h2>À acheter · {{ shopping.count }} carte{{ "s" if shopping.count != 1 }} · {{ shopping.total_eur|eur }}</h2>
-  <div class="rows">
-    {% for c in shopping.cards %}
-    <div class="row no-thumb">
-      <span class="minw0"><span class="name">{% if c.quantity > 1 %}<span class="qty">{{ c.quantity }}×</span> {% endif %}{{ c.name_fr or c.name }}</span>
-        <span class="sub">{% if c.in_other_decks %}déjà dans {{ c.in_other_decks|join(", ") }}{% endif %}</span></span>
-      <span class="right">{{ c.price_eur|eur }}</span>
-    </div>
-    {% endfor %}
-  </div>
-  <pre id="shopping" class="mt10 small">{{ shopping.text }}</pre>
-  <div class="actions"><button type="button" class="secondary small" data-copy="#shopping">Copier la liste d'achat</button></div>
-  <p class="hint">Cartes de ce deck non reliées à ta collection et sans exemplaire libre dans tes classeurs. {{ shopping.note }}</p>
+{% set has_history = game_stats or (changes and changes.added is defined) %}
+{% set has_shopping = shopping and shopping.cards %}
+{% set deck_size = (src.counts.get("commander", 0) + src.counts.get("main", 0)) if src.deck else (src.counts.values()|sum) %}
+{% set tabs = [("cards", "Cartes", deck_size, false)] %}
+{% if a %}{% set tabs = tabs + [("analysis", "Analyse", none, false)] %}{% endif %}
+{% if has_shopping %}{% set tabs = tabs + [("shopping", "À acheter", shopping.count, false)] %}{% endif %}
+{% if has_history %}{% set tabs = tabs + [("history", "Historique", none, false)] %}{% endif %}
+{% if tabs|length > 1 %}{{ tabbar(tabs, "Sections du deck") }}{% endif %}
+
+<section class="tab-panel" id="cards" aria-label="Cartes">
+{% for board, groups in (src.boards or {}).items() %}
+<h2 class="section-title">{{ fr.board.get(board, board) }} · {{ src.counts[board] }}</h2>
+<div class="rows">
+  {% for type, cards in groups.items() %}
+  <div class="group-title">{{ type|type_fr }} · {{ cards|sum(attribute="quantity") }}</div>
+  {% for c in cards %}
+  {% call card_row(c.oracle_id, "row compact") %}
+    {{ thumb(c.image_url, c.colors, c.name_fr or c.name) }}
+    <span class="minw0"><span class="name">{% if c.quantity > 1 %}<span class="qty">{{ c.quantity }}×</span> {% endif %}{{ c.name_fr or c.name }}{% if c.foil %} <span class="pill">foil</span>{% endif %}</span></span>
+    <span class="right">{{ c.mana_cost|mana }}</span>
+  {% endcall %}
+  {% endfor %}
+  {% endfor %}
+</div>
+{% else %}
+<p class="muted">Aucune carte synchronisée.</p>
+{% endfor %}
 </section>
-{% endif %}
 
 {% if a %}
+<section class="tab-panel" id="analysis" aria-label="Analyse">
 <section class="block">
   <div class="block-head">
     <h2>Analyse</h2>
@@ -93,9 +105,31 @@
     {% if not a.legality.legal %}<dt>Légalité</dt><dd class="down">{{ a.legality.issues|join(" · ") }}</dd>{% endif %}
   </dl>
 </section>
+</section>
 {% endif %}
 
-{% if game_stats or (changes and changes.added is defined) %}
+{% if has_shopping %}
+<section class="tab-panel" id="shopping" aria-label="À acheter">
+<section class="block">
+  <h2>À acheter · {{ shopping.count }} carte{{ "s" if shopping.count != 1 }} · {{ shopping.total_eur|eur }}</h2>
+  <div class="rows">
+    {% for c in shopping.cards %}
+    <div class="row no-thumb">
+      <span class="minw0"><span class="name">{% if c.quantity > 1 %}<span class="qty">{{ c.quantity }}×</span> {% endif %}{{ c.name_fr or c.name }}</span>
+        <span class="sub">{% if c.in_other_decks %}déjà dans {{ c.in_other_decks|join(", ") }}{% endif %}</span></span>
+      <span class="right">{{ c.price_eur|eur }}</span>
+    </div>
+    {% endfor %}
+  </div>
+  <pre id="shopping-list" class="mt10 small">{{ shopping.text }}</pre>
+  <div class="actions"><button type="button" class="secondary small" data-copy="#shopping-list">Copier la liste d'achat</button></div>
+  <p class="hint">Cartes de ce deck non reliées à ta collection et sans exemplaire libre dans tes classeurs. {{ shopping.note }}</p>
+</section>
+</section>
+{% endif %}
+
+{% if has_history %}
+<section class="tab-panel" id="history" aria-label="Historique">
 <section class="block">
   {% if game_stats %}
   <h2>Parties (Mythic Tools)</h2>
@@ -114,23 +148,6 @@
   </ul>
   {% endif %}
 </section>
+</section>
 {% endif %}
-
-{% for board, groups in (src.boards or {}).items() %}
-<h2 class="section-title">{{ fr.board.get(board, board) }} · {{ src.counts[board] }}</h2>
-<div class="rows">
-  {% for type, cards in groups.items() %}
-  <div class="group-title">{{ type|type_fr }} · {{ cards|sum(attribute="quantity") }}</div>
-  {% for c in cards %}
-  {% call card_row(c.oracle_id, "row compact") %}
-    {{ thumb(c.image_url, c.colors, c.name_fr or c.name) }}
-    <span class="minw0"><span class="name">{% if c.quantity > 1 %}<span class="qty">{{ c.quantity }}×</span> {% endif %}{{ c.name_fr or c.name }}{% if c.foil %} <span class="pill">foil</span>{% endif %}</span></span>
-    <span class="right">{{ c.mana_cost|mana }}</span>
-  {% endcall %}
-  {% endfor %}
-  {% endfor %}
-</div>
-{% else %}
-<p class="muted">Aucune carte synchronisée.</p>
-{% endfor %}
 {% endblock %}

@@ -41,7 +41,7 @@ async def check_mythic_session(svc) -> None:
                      (_json.dumps({**status, "checked_at": utcnow()}, ensure_ascii=False),))
         note = None if status.get("connected") else alerts.notify(
             conn, "mythic", "Session Mythic Tools expirée",
-            "Reconnecte CardBrain à ton compte (onglet Claude) pour que Claude puisse créer des decks.", "/access#mythic")
+            "Reconnecte CardBrain à ton compte (Réglages → Mythic Tools) pour que Claude puisse créer des decks.", "/settings/mythic")
     if note:
         await asyncio.to_thread(svc.push.send, [note])
 

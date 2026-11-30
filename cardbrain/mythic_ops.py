@@ -112,15 +112,52 @@ class MythicOps:
             raise MythicError(f"Aucun deck synchronisé ne correspond à « {target} ».")
         return src["url"], src["id"]
 
+    async def _deck_identity(self, target: str) -> dict[str, Any]:
+        """URL, CardBrain source and name of a deck of the user's Mythic account: a synced deck (name, id, URL),
+        or any URL of the account (found by the discovery, e.g. a deck CardBrain lost track of)."""
+        target = target.strip()
+        if DECK_URL.match(target):
+            url = target.rstrip("/").replace("://www.", "://")
+            with self.db.tx() as conn:
+                row = conn.execute("SELECT id, name FROM sources WHERE url = ?", (url,)).fetchone()
+            if row and row["name"]:
+                return {"url": url, "source_id": row["id"], "name": row["name"]}
+            with self.db.tx() as conn:  # created by CardBrain, not synced yet: the journal knows its name
+                logged = conn.execute("SELECT details FROM mythic_writes WHERE action = 'create_deck' AND target = ? "
+                                      "AND status IN ('ok', 'partial') ORDER BY id DESC LIMIT 1", (url,)).fetchone()
+            if logged and (json.loads(logged["details"]) or {}).get("name"):
+                return {"url": url, "source_id": row["id"] if row else None,
+                        "name": json.loads(logged["details"])["name"]}
+            found = await self.writer.discover()
+            match = next((d for d in found["decks"] if d["url"].rstrip("/") == url), None)
+            if not match:
+                raise MythicError("Ce deck n'est pas dans ton compte Mythic Tools (ou il a déjà été supprimé).")
+            return {"url": url, "source_id": row["id"] if row else None, "name": match["name"]}
+        url, source_id = self._deck_url(target)
+        with self.db.tx() as conn:
+            name = conn.execute("SELECT name FROM sources WHERE id = ?", (source_id,)).fetchone()["name"]
+        return {"url": url, "source_id": source_id, "name": name}
+
+    def _check_name(self, url: str, name: str | None, deck_name: str | None, action: str) -> None:
+        """Deleting a deck CardBrain did not create needs its exact name back: no wrong deck from a bad link."""
+        if self._created_by_cardbrain(url):
+            return
+        if not name or not deck_name or deck_name.strip().casefold() != name.strip().casefold():
+            raise MythicError(f"Ce deck n'a pas été créé par CardBrain : pour {action}, rappelle l'outil avec "
+                              f"deck_name = « {name or '?'} » (son nom exact), après l'accord explicite de "
+                              "l'utilisateur.")
+
     # --- create a deck from a draft ------------------------------------------------------------
 
-    async def preview_draft(self, draft_id: int, privacy: str = "unlisted") -> dict[str, Any]:
+    async def preview_draft(self, draft_id: int, privacy: str = "unlisted",
+                            take_from_decks: bool = False) -> dict[str, Any]:
         with self.db.tx() as conn:
             draft = drafts.get(conn, draft_id)
         if not draft:
             raise MythicError(f"Brouillon {draft_id} introuvable.")
         deck = await self.analyzer.from_text(draft["decklist"], commander=draft["commander"])
         boards = self._boards(deck)
+        from_decks = self._moves_plan(self._wanted(deck))
         problems = []
         if deck.unresolved:
             problems.append("cartes non reconnues : " + ", ".join(deck.unresolved))
@@ -138,19 +175,104 @@ class MythicOps:
             "already_in_mythic": draft.get("mythic_url"),
             "problems": problems,
             "ready": not problems,
-            "collection": "Les cartes sont prises dans tes boîtes/classeurs (exemplaires libres uniquement) ; "
-                          "les cartes déjà dans un autre deck n'y sont pas touchées.",
-            "shopping": self._shopping(deck),
+            "collection": "Les cartes sont prises dans tes boîtes/classeurs (exemplaires libres uniquement)"
+                          + (" puis dans tes autres decks (voir from_other_decks)." if take_from_decks else
+                             " ; les cartes déjà dans un autre deck n'y sont pas touchées (take_from_decks=true pour "
+                             "les y prendre, voir from_other_decks)."),
+            "take_from_decks": take_from_decks,
+            "from_other_decks": from_decks,
+            "shopping": self._shopping(deck, from_decks["moves"] if take_from_decks else None),
         }
 
-    def _shopping(self, deck: Deck) -> dict[str, Any]:
+    def _shopping(self, deck: Deck, moved: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         with self.db.tx() as conn:
             shop = collection.shopping_list(conn, deck)
-        return {"count": shop["count"], "total_eur": shop["total_eur"],
-                "cards": [f"{c['quantity']} {c['name']}" for c in shop["cards"]][:40]}
+        taken: dict[str, int] = {}
+        for m in moved or []:
+            taken[m["name"]] = taken.get(m["name"], 0) + m["quantity"]
+        cards, total = [], 0.0
+        for c in shop["cards"]:
+            qty = c["quantity"] - min(c["quantity"], taken.get(c["name"], 0))
+            if qty:
+                cards.append(f"{qty} {c['name']}")
+                total += (c.get("price_eur") or 0) * qty
+        return {"count": sum(int(x.split(" ", 1)[0]) for x in cards), "total_eur": round(total, 2), "cards": cards[:40]}
 
-    async def push_draft(self, draft_id: int, privacy: str = "unlisted") -> dict[str, Any]:
-        preview = await self.preview_draft(draft_id, privacy)
+    # --- take cards from the user's other decks ------------------------------------------------------
+
+    TAKE_EFFECT = ("Chaque carte est prise dans le deck indiqué (« Take from another deck » de Mythic) : ce deck "
+                   "garde la carte, marquée non possédée, et elle apparaît dans sa liste d'achat.")
+
+    @staticmethod
+    def _wanted(deck: Deck) -> list[tuple[str, int]]:
+        out: dict[str, int] = {}
+        for e in deck.board("commander", "main", "sideboard"):
+            if e.card and "Basic" not in (e.card.get("type_line") or ""):
+                out[e.name] = out.get(e.name, 0) + e.quantity
+        return list(out.items())
+
+    def _moves_plan(self, wanted: list[tuple[str, int]], for_source: int | None = None) -> dict[str, Any]:
+        with self.db.tx() as conn:
+            return collection.deck_moves(conn, wanted, for_source)
+
+    def _with_names(self, moves: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The deck page may show a card under its French (printed) name: give the writer every name."""
+        out = []
+        with self.db.tx() as conn:
+            for m in moves:
+                rows = conn.execute(
+                    "SELECT c.printed_name, o.name_fr FROM cards c LEFT JOIN oracle_cards o ON o.oracle_id = c.oracle_id "
+                    "WHERE c.name = ? COLLATE NOCASE", (m["name"],)).fetchall()
+                names = [m["name"], m["name"].split(" // ")[0]]
+                names += [x for r in rows for x in (r["printed_name"], r["name_fr"]) if x]
+                out.append({**m, "names": list(dict.fromkeys(names))})
+        return out
+
+    def _deck_ids(self, names: list[str]) -> list[int]:
+        if not names:
+            return []
+        with self.db.tx() as conn:
+            marks = ", ".join("?" * len(names))
+            return [r["id"] for r in conn.execute(
+                f"SELECT id FROM sources WHERE kind = 'deck' AND name IN ({marks})", names)]
+
+    async def _take(self, url: str, moves: list[dict[str, Any]]) -> dict[str, Any]:
+        try:
+            result = await self.writer.take_from_decks(url, self._with_names(moves), source_mode="unlink")
+        except MythicError as exc:
+            self._log("take_from_decks", url, "error", {"error": str(exc), "moves": moves})
+            raise
+        status = "ok" if not result["failed"] else ("partial" if result["taken"] else "error")
+        self._log("take_from_decks", url, status, result)
+        touched = self._deck_ids(sorted({m["from_deck"] for m in result["taken"]}))
+        if touched:  # the decks that gave a copy now show it as unowned
+            self.sync.start_background(touched, trigger="mythic")
+        return result
+
+    async def preview_take(self, target: str, cards: list[str] | None = None) -> dict[str, Any]:
+        url, source_id = self._deck_url(target)
+        if not source_id:
+            raise MythicError("Ce deck n'est pas encore synchronisé dans CardBrain : lance trigger_sync, puis réessaie.")
+        with self.db.tx() as conn:
+            wanted = collection.unlinked_cards(conn, source_id)
+        if cards:
+            keep = {c.strip().casefold() for c in cards if c.strip()}
+            wanted = [(n, q) for n, q in wanted if n.casefold() in keep or n.split(" // ")[0].casefold() in keep]
+        plan = self._moves_plan(wanted, source_id)
+        return {"action": "take_from_decks", "deck_url": url, "source_id": source_id,
+                "unlinked_cards": sum(q for _, q in wanted), **plan, "effect": self.TAKE_EFFECT,
+                "ready": bool(plan["moves"])}
+
+    async def take_from_decks(self, target: str, cards: list[str] | None = None) -> dict[str, Any]:
+        preview = await self.preview_take(target, cards)
+        if not preview["ready"]:
+            raise MythicError("Aucune carte de ce deck n'est disponible dans tes autres decks (reliée à la collection).")
+        result = await self._take(preview["deck_url"], preview["moves"])
+        self.sync.start_background([preview["source_id"]], trigger="mythic")
+        return result
+
+    async def push_draft(self, draft_id: int, privacy: str = "unlisted", take_from_decks: bool = False) -> dict[str, Any]:
+        preview = await self.preview_draft(draft_id, privacy, take_from_decks)
         if not preview["ready"]:
             raise MythicError("Impossible de créer le deck : " + " ; ".join(preview["problems"]))
         with self.db.tx() as conn:
@@ -174,8 +296,18 @@ class MythicOps:
                   {"draft_id": draft_id, "decklist": draft["decklist"], **result})
         with self.db.tx() as conn:
             conn.execute("UPDATE drafts SET mythic_url = ? WHERE id = ?", (result["url"], draft_id))
+        moves = preview["from_other_decks"]["moves"]
+        if take_from_decks and moves and not result.get("error_after_create"):
+            await self._take_after_write(result, moves)
         self._after_write(result)
         return result
+
+    async def _take_after_write(self, result: dict[str, Any], moves: list[dict[str, Any]]) -> None:
+        """The deck is written: a failure here is reported, never raised (the deck must not look lost)."""
+        try:
+            result["from_other_decks"] = await self._take(result["url"], moves)
+        except MythicError as exc:
+            result["from_other_decks"] = {"taken": [], "failed": moves, "error": str(exc)}
 
     @staticmethod
     def _write_status(result: dict[str, Any]) -> str:
@@ -196,19 +328,26 @@ class MythicOps:
                                  f"({result['collection'].get('error') or 'raison inconnue'}) : relance-la "
                                  "(mythic_link_collection) ou fais « Update to Match Collection » dans Mythic.")
 
-    # --- update a deck CardBrain created from its draft ------------------------------------------
+    # --- replace a deck with a draft (removals included) ----------------------------------------------
 
-    async def preview_update(self, draft_id: int, privacy: str | None = None) -> dict[str, Any]:
+    async def preview_update(self, draft_id: int, privacy: str | None = None,
+                             deck: str | None = None) -> dict[str, Any]:
         with self.db.tx() as conn:
             draft = drafts.get(conn, draft_id)
         if not draft:
             raise MythicError(f"Brouillon {draft_id} introuvable.")
-        url = draft.get("mythic_url")
+        url, current_name = draft.get("mythic_url"), None
+        if deck:  # any deck of the account, e.g. one the user built: the draft becomes its new content
+            ident = await self._deck_identity(deck)
+            url, current_name = ident["url"], ident["name"]
+        elif url:
+            with self.db.tx() as conn:
+                row = conn.execute("SELECT name FROM sources WHERE url = ?", (url,)).fetchone()
+            current_name = row["name"] if row else None
         problems = []
         if not url:
-            problems.append("ce brouillon n'est pas encore dans Mythic Tools : crée-le d'abord (mythic_create_deck)")
-        elif not self._created_by_cardbrain(url):
-            problems.append("ce deck n'a pas été créé par CardBrain")
+            problems.append("ce brouillon n'est pas encore dans Mythic Tools : crée-le (mythic_create_deck) ou "
+                            "indique le deck Mythic à remplacer (deck)")
         deck = await self.analyzer.from_text(draft["decklist"], commander=draft["commander"])
         boards = self._boards(deck)
         if deck.unresolved:
@@ -229,8 +368,11 @@ class MythicOps:
             if privacy is None and logged:
                 privacy = json.loads(logged["details"]).get("privacy")
         diff = collection._diff(old, self._counts(deck))
+        created = self._created_by_cardbrain(url) if url else None
         return {
             "action": "update_deck", "draft_id": draft_id, "deck_url": url, "name": draft["name"],
+            "replaces_deck": current_name, "created_by_cardbrain": created,
+            "confirm_with": None if created or not url else {"deck_name": current_name},
             "commander": boards["commander"][0][1] if boards["commander"] else None,
             "privacy": privacy or "unlisted",
             "added": [f"{x['quantity']} {x['name']} ({x['board']})" for x in diff["added"]],
@@ -242,18 +384,20 @@ class MythicOps:
             "shopping": self._shopping(deck),
         }
 
-    async def update_deck(self, draft_id: int, privacy: str | None = None) -> dict[str, Any]:
-        preview = await self.preview_update(draft_id, privacy)
+    async def update_deck(self, draft_id: int, privacy: str | None = None, deck: str | None = None,
+                          deck_name: str | None = None) -> dict[str, Any]:
+        preview = await self.preview_update(draft_id, privacy, deck)
         if not preview["ready"]:
             raise MythicError("Mise à jour impossible : " + (" ; ".join(preview["problems"]) or "aucun changement"))
         old_url = preview["deck_url"]
+        self._check_name(old_url, preview["replaces_deck"], deck_name, "le remplacer")
         with self.db.tx() as conn:
             draft = drafts.get(conn, draft_id)
         deck = await self.analyzer.from_text(draft["decklist"], commander=draft["commander"])
         boards = self._boards(deck)
         text = decklist_text(boards["main"], boards["sideboard"], boards["maybeboard"])
         try:
-            deleted = await self.writer.delete_deck(old_url)
+            deleted = await self.writer.delete_deck(old_url, expected_name=preview["replaces_deck"])
         except MythicError as exc:
             self._log("update_deck", old_url, "error", {"step": "delete", "error": str(exc)})
             raise
@@ -331,23 +475,27 @@ class MythicOps:
 
     # --- add cards to an existing deck ---------------------------------------------------------
 
-    async def preview_add(self, target: str, decklist: str) -> dict[str, Any]:
+    async def preview_add(self, target: str, decklist: str, take_from_decks: bool = False) -> dict[str, Any]:
         url, source_id = self._deck_url(target)
         deck = await self.analyzer.from_text(decklist)
         boards = self._boards(deck)
         boards["main"] = boards["commander"] + boards["main"]  # a 'Commander' header here just means cards
         return {
+            "take_from_decks": take_from_decks,
+            "from_other_decks": self._moves_plan(self._wanted(deck), source_id),
             "action": "add_cards", "deck_url": url, "source_id": source_id,
             "cards": {b: [f"{q} {n}" for q, n in boards[b]] for b in ("main", "sideboard", "maybeboard") if boards[b]},
             "count": sum(q for b in ("main", "sideboard", "maybeboard") for q, _ in boards[b]),
             "problems": ["cartes non reconnues : " + ", ".join(deck.unresolved)] if deck.unresolved else [],
             "ready": not deck.unresolved and bool(parse_decklist(decklist)),
-            "note": "Les cartes sont ajoutées puis reliées à la collection (exemplaires libres de tes classeurs). "
-                    "Pour retirer des cartes d'un deck créé par CardBrain : modifie son brouillon puis mythic_update_deck.",
+            "note": "Les cartes sont ajoutées puis reliées à la collection (exemplaires libres de tes classeurs"
+                    + (", puis ceux de tes autres decks : voir from_other_decks). " if take_from_decks else
+                       " ; take_from_decks=true pour prendre aussi dans tes autres decks, voir from_other_decks). ")
+                    + "Pour retirer des cartes d'un deck créé par CardBrain : modifie son brouillon puis mythic_update_deck.",
         }
 
-    async def add_cards(self, target: str, decklist: str) -> dict[str, Any]:
-        preview = await self.preview_add(target, decklist)
+    async def add_cards(self, target: str, decklist: str, take_from_decks: bool = False) -> dict[str, Any]:
+        preview = await self.preview_add(target, decklist, take_from_decks)
         if not preview["ready"]:
             raise MythicError("Ajout impossible : " + (" ; ".join(preview["problems"]) or "liste vide"))
         deck = await self.analyzer.from_text(decklist)
@@ -359,20 +507,45 @@ class MythicOps:
             self._log("add_cards", preview["deck_url"], "error", {"error": str(exc), "cards": preview["cards"]})
             raise
         self._log("add_cards", preview["deck_url"], "ok", {**result, "cards": preview["cards"]})
+        moves = preview["from_other_decks"]["moves"]
+        if take_from_decks and moves:
+            await self._take_after_write(result, moves)
         self._after_write(result, preview["source_id"])
         return result
 
-    # --- delete a deck CardBrain created ----------------------------------------------------------
+    # --- delete a deck ---------------------------------------------------------------------------------
 
-    async def delete_deck(self, url: str) -> dict[str, Any]:
-        url = url.strip().rstrip("/")
-        if not self._created_by_cardbrain(url):
-            raise MythicError("Par sécurité, CardBrain ne supprime que les decks qu'il a lui-même créés.")
+    async def preview_delete(self, target: str) -> dict[str, Any]:
+        ident = await self._deck_identity(target)
+        url, created = ident["url"], self._created_by_cardbrain(ident["url"])
+        cards = games = None
+        with self.db.tx() as conn:
+            if ident["source_id"]:
+                cards = conn.execute("SELECT SUM(quantity) FROM entries WHERE source_id = ? AND board != 'maybeboard'",
+                                     (ident["source_id"],)).fetchone()[0]
+                row = conn.execute("SELECT stats FROM decks WHERE source_id = ?", (ident["source_id"],)).fetchone()
+                stats = json.loads(row["stats"]) if row and row["stats"] else {}
+                games = stats.get("games") if isinstance(stats, dict) else None
+            linked_drafts = [dict(r) for r in conn.execute("SELECT id, name FROM drafts WHERE mythic_url = ?", (url,))]
+        return {
+            "action": "delete_deck", "deck_url": url, "name": ident["name"], "created_by_cardbrain": created,
+            "cards": cards, "games_recorded": games, "drafts_kept": linked_drafts or None,
+            "effect": "Suppression définitive dans Mythic Tools. Les cartes reliées à la collection retournent dans "
+                      "leurs boîtes/classeurs d'origine ; les parties enregistrées sur ce deck dans Mythic sont "
+                      "perdues. Les brouillons CardBrain sont gardés.",
+            "confirm_with": {"confirm": True} if created else {"confirm": True, "deck_name": ident["name"]},
+        }
+
+    async def delete_deck(self, target: str, deck_name: str | None = None) -> dict[str, Any]:
+        preview = await self.preview_delete(target)
+        url, name = preview["deck_url"], preview["name"]
+        self._check_name(url, name, deck_name, "le supprimer")
         try:
-            result = await self.writer.delete_deck(url)
+            result = await self.writer.delete_deck(url, expected_name=name)
         except MythicError as exc:
-            self._log("delete_deck", url, "error", {"error": str(exc)})
+            self._log("delete_deck", url, "error", {"error": str(exc), "name": name})
             raise
-        self._log("delete_deck", url, "ok", result)
+        self._log("delete_deck", url, "ok",
+                  {**result, "name": name, "created_by_cardbrain": preview["created_by_cardbrain"]})
         self._forget_deck(url)
-        return result
+        return {**result, "name": name}

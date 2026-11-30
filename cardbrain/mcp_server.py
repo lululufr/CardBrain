@@ -56,13 +56,19 @@ first turns), compare_with_edhrec, suggest_upgrades (owned swaps first, then pur
 suggest_commanders (which commanders the collection already supports best).
 Always save_draft the decks you build: the user sees them in the CardBrain app and can practice with them.
 Writing to Mythic Tools: mythic_create_deck turns a draft into a real Mythic deck, mythic_add_cards adds cards to
-an existing deck, mythic_update_deck applies an edited draft (removals included) to the deck CardBrain created
-from it, mythic_delete_deck deletes one. Every write needs the user's go-ahead: call with confirm=false, show the
+an existing deck, mythic_update_deck replaces a deck with an edited draft (removals included): the deck CardBrain
+created from that draft, or any deck of the account given as `deck` (to change a deck the user built: get_deck,
+save_draft with the edited list, then mythic_update_deck with deck=...). mythic_delete_deck deletes any deck of the
+account (synced name, or a Mythic URL). For a deck CardBrain did not create, both need deck_name = its exact name
+(given by the preview), on top of confirm=true. Every write needs the user's go-ahead: call with confirm=false, show the
 preview, and only call again with confirm=true after the user says yes. mythic_status tells whether the Mythic
 session is connected.
 The collection is physical: a card put in a deck leaves its binder. New and updated decks take their cards from
-free copies in the user's boxes/binders (Mythic "collection status"); a card already in another deck is never
-moved: it is to buy (shopping_list gives the list with prices, ready for Cardmarket). Deleting or rebuilding a
+free copies in the user's boxes/binders (Mythic "collection status"). A card already in another deck is only
+taken from it when the user asks: the previews list those cards in `from_other_decks` (offer it), then
+take_from_decks=true on mythic_create_deck / mythic_add_cards, or mythic_take_from_decks for an existing deck.
+The other deck keeps the card marked unowned, so it shows in that deck's shopping list. Otherwise such a card is
+to buy (shopping_list gives the list with prices, ready for Cardmarket). Deleting or rebuilding a
 deck puts its cards back in the box/binder they came from. mythic_link_collection does the same linking for an
 existing deck. mythic_discover finds every deck and binder of the account (private ones too) so the user never
 has to paste links.
@@ -491,6 +497,7 @@ def build_public_app(svc: Services) -> Starlette:
     async def mythic_create_deck(
         draft_id: Annotated[int, Field(description="Saved draft to create in Mythic Tools (see save_draft)")],
         privacy: Annotated[str, Field(description="unlisted (default: link only, lets CardBrain sync it), private or public")] = "unlisted",
+        take_from_decks: Annotated[bool, Field(description="Also take cards from the user's other decks (see from_other_decks in the preview). Only when the user asked")] = False,
         confirm: Annotated[bool, Field(description="False = preview only. Set True only after the user approved the preview")] = False,
     ) -> dict[str, Any]:
         """Create a draft as a real deck in the user's Mythic Tools account (commander, main deck, sideboard and
@@ -500,11 +507,11 @@ def build_public_app(svc: Services) -> Starlette:
             return {"error": "privacy : unlisted, private ou public"}
         try:
             if not confirm:
-                return {"preview": await svc.mythic.preview_draft(draft_id, privacy),
+                return {"preview": await svc.mythic.preview_draft(draft_id, privacy, take_from_decks),
                         "next": "Montre cet aperçu à l'utilisateur et rappelle l'outil avec confirm=true s'il valide."}
             if not can_write():
                 return NO_WRITE
-            return {"done": await svc.mythic.push_draft(draft_id, privacy)}
+            return {"done": await svc.mythic.push_draft(draft_id, privacy, take_from_decks)}
         except MythicError as exc:
             return _err(exc)
 
@@ -513,6 +520,7 @@ def build_public_app(svc: Services) -> Starlette:
     async def mythic_add_cards(
         deck: Annotated[str, Field(description="Synced deck name/id, or a Mythic Tools deck URL")],
         decklist: Annotated[str, Field(description="Cards to add, one '1 Card Name' per line; 'Sideboard' / 'Maybeboard' lines switch board")],
+        take_from_decks: Annotated[bool, Field(description="Also take them from the user's other decks (see from_other_decks in the preview). Only when the user asked")] = False,
         confirm: Annotated[bool, Field(description="False = preview only. True only after the user approved")] = False,
     ) -> dict[str, Any]:
         """Add cards to an existing deck in Mythic Tools (main deck, sideboard or maybeboard), taken from free
@@ -521,31 +529,33 @@ def build_public_app(svc: Services) -> Starlette:
         mythic_update_deck."""
         try:
             if not confirm:
-                return {"preview": await svc.mythic.preview_add(deck, decklist),
+                return {"preview": await svc.mythic.preview_add(deck, decklist, take_from_decks),
                         "next": "Montre cet aperçu à l'utilisateur et rappelle l'outil avec confirm=true s'il valide."}
             if not can_write():
                 return NO_WRITE
-            return {"done": await svc.mythic.add_cards(deck, decklist)}
+            return {"done": await svc.mythic.add_cards(deck, decklist, take_from_decks)}
         except MythicError as exc:
             return _err(exc)
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False,
                                              openWorldHint=True))
     async def mythic_update_deck(
-        draft_id: Annotated[int, Field(description="Draft already created in Mythic with mythic_create_deck, edited since (save_draft with its draft_id)")],
+        draft_id: Annotated[int, Field(description="Draft holding the new content (save_draft)")],
+        deck: Annotated[str | None, Field(description="Mythic deck to replace (synced name/id or URL). Default: the deck CardBrain created from this draft")] = None,
+        deck_name: Annotated[str | None, Field(description="Exact name of that deck, required when CardBrain did not create it (see the preview)")] = None,
         confirm: Annotated[bool, Field(description="False = preview (cards added/removed). True only after the user approved")] = False,
     ) -> dict[str, Any]:
-        """Apply an edited draft to its Mythic Tools deck, removals included. Mythic cannot remove cards by
-        import, so the deck is deleted with its cards returned to their boxes/binders, then recreated from the
-        draft and linked to the collection again: its link changes and the games recorded on it in Mythic are
-        lost (say so in the preview). Only for decks CardBrain created."""
+        """Replace a Mythic Tools deck with a draft, removals included. Mythic cannot remove cards by import, so
+        the deck is deleted with its cards returned to their boxes/binders, then recreated from the draft and
+        linked to the collection again: its link changes and the games recorded on it in Mythic are lost (say so
+        in the preview). Works on any deck of the account."""
         try:
             if not confirm:
-                return {"preview": await svc.mythic.preview_update(draft_id),
+                return {"preview": await svc.mythic.preview_update(draft_id, deck=deck),
                         "next": "Montre les ajouts/retraits à l'utilisateur et rappelle l'outil avec confirm=true s'il valide."}
             if not can_write():
                 return NO_WRITE
-            return {"done": await svc.mythic.update_deck(draft_id)}
+            return {"done": await svc.mythic.update_deck(draft_id, deck=deck, deck_name=deck_name)}
         except MythicError as exc:
             return _err(exc)
 
@@ -569,6 +579,26 @@ def build_public_app(svc: Services) -> Starlette:
             return _err(exc)
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+    async def mythic_take_from_decks(
+        deck: Annotated[str, Field(description="Synced deck name/id, or a Mythic Tools deck URL: the deck that receives the cards")],
+        cards: Annotated[list[str] | None, Field(description="Only these card names (default: every card of the deck not taken from the collection yet)")] = None,
+        confirm: Annotated[bool, Field(description="False = preview (which card comes from which deck). True only after the user approved")] = False,
+    ) -> dict[str, Any]:
+        """Take cards of a deck from the user's OTHER decks (Mythic "Take from another deck"): each card not yet
+        taken from the collection gets the copy sitting in another deck, which keeps the card marked unowned (it
+        then shows in that deck's shopping list). Free binder copies are used first by mythic_link_collection.
+        Only when the user asks; preview first."""
+        try:
+            if not confirm:
+                return {"preview": await svc.mythic.preview_take(deck, cards),
+                        "next": "Montre quelles cartes viennent de quels decks et rappelle l'outil avec confirm=true s'il valide."}
+            if not can_write():
+                return NO_WRITE
+            return {"done": await svc.mythic.take_from_decks(deck, cards)}
+        except MythicError as exc:
+            return _err(exc)
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
     async def mythic_discover(
         add: Annotated[bool, Field(description="False = list what is not synced yet. True = add it all to CardBrain and sync")] = False,
     ) -> dict[str, Any]:
@@ -583,19 +613,21 @@ def build_public_app(svc: Services) -> Starlette:
     @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True,
                                              openWorldHint=True))
     async def mythic_delete_deck(
-        deck_url: Annotated[str, Field(description="Mythic Tools URL of a deck that CardBrain created")],
-        confirm: Annotated[bool, Field(description="Must be True, after the user explicitly asked to delete it")] = False,
+        deck: Annotated[str, Field(description="Deck of the user's Mythic account: synced name/id, or its Mythic Tools URL (even a deck CardBrain does not sync)")],
+        deck_name: Annotated[str | None, Field(description="Exact name of the deck, required when CardBrain did not create it (see the preview)")] = None,
+        confirm: Annotated[bool, Field(description="Must be True, after the user explicitly asked to delete this deck")] = False,
     ) -> dict[str, Any]:
-        """Permanently delete a deck that CardBrain created in Mythic Tools (never any other deck). Its cards go
-        back to the box/binder they came from. Only when the user explicitly asks."""
-        if not confirm:
-            return {"preview": {"action": "delete_deck", "deck_url": deck_url,
-                                "warning": "Suppression définitive dans Mythic Tools ; les cartes retournent dans leurs "
-                                           "boîtes et classeurs d'origine."}}
-        if not can_write():
-            return NO_WRITE
+        """Permanently delete a deck of the user's Mythic Tools account. Its linked cards go back to the
+        box/binder they came from; games recorded on it in Mythic are lost. Only when the user explicitly asks:
+        preview first (name, cards, games), and for a deck CardBrain did not create, confirm with its exact name."""
         try:
-            return {"done": await svc.mythic.delete_deck(deck_url)}
+            if not confirm:
+                return {"preview": await svc.mythic.preview_delete(deck),
+                        "next": "Montre l'aperçu ; rappelle avec confirm=true (et deck_name si demandé) seulement si "
+                                "l'utilisateur confirme la suppression de CE deck."}
+            if not can_write():
+                return NO_WRITE
+            return {"done": await svc.mythic.delete_deck(deck, deck_name=deck_name)}
         except MythicError as exc:
             return _err(exc)
 

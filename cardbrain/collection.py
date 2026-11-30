@@ -122,6 +122,36 @@ def build_plan(conn: sqlite3.Connection, wanted: list[tuple[str, int]], for_sour
                        f"{sum(x['quantity'] for x in to_buy)} à acheter"}
 
 
+def deck_moves(conn: sqlite3.Connection, wanted: list[tuple[str, int]], for_source: int | None = None) -> dict[str, Any]:
+    """Cards Mythic can take from the user's other decks ("Take from another deck"), after free binder copies.
+
+    Mythic only moves a copy that is linked to the collection: a deck card that is not linked is not a collection
+    copy, so it is reported apart (`not_takeable`)."""
+    moves, not_takeable = [], []
+    for (name, qty), info in zip(wanted, availability(conn, [n for n, _ in wanted], for_source), strict=True):
+        remaining = qty - min(qty, info["free"])
+        for d in sorted(info["in_decks"], key=lambda x: -(x.get("linked_to_collection") or 0)):
+            if remaining <= 0:
+                break
+            take = min(remaining, d.get("linked_to_collection") or 0)
+            if take:
+                moves.append({"name": name, "quantity": take, "from_deck": d["deck"]})
+                remaining -= take
+            elif d["quantity"]:
+                not_takeable.append({"name": name, "deck": d["deck"],
+                                     "reason": "carte non reliée à la collection dans ce deck"})
+    return {"moves": moves, "decks_affected": sorted({m["from_deck"] for m in moves}), "not_takeable": not_takeable}
+
+
+def unlinked_cards(conn: sqlite3.Connection, source_id: int) -> list[tuple[str, int]]:
+    """Cards of a synced deck that are not taken from the collection yet (basic lands left out)."""
+    rows = conn.execute(
+        "SELECT c.name, SUM(e.quantity - MIN(e.quantity, COALESCE(e.linked_qty, 0))) AS q FROM entries e "
+        "JOIN cards c ON c.scryfall_id = e.scryfall_id WHERE e.source_id = ? AND e.board != 'maybeboard' "
+        "AND c.type_line NOT LIKE '%Basic%' GROUP BY c.name HAVING q > 0 ORDER BY c.name", (source_id,)).fetchall()
+    return [(r["name"], r["q"]) for r in rows]
+
+
 def deck_stats(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     out = []
     for r in conn.execute("SELECT s.id, s.name, d.stats, d.games FROM decks d JOIN sources s ON s.id = d.source_id"):

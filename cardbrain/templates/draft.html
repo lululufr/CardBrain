@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_ui.html" import thumb, card_row %}
+{% from "_ui.html" import thumb, card_row, tabbar %}
 {% block title %}{{ draft.name }} · CardBrain{% endblock %}
 {% block content %}
 <section class="block">
@@ -52,10 +52,14 @@
     </select>
     <button type="submit" class="small">Créer dans Mythic Tools</button>
   </form>
-  <p class="hint">Création automatique (environ 30 s) si CardBrain est connecté à ton compte (onglet Claude) : les cartes sont prises dans tes classeurs (exemplaires libres), celles déjà dans un autre deck restent à acheter. Sinon : nouveau deck → Importer → colle la liste copiée.</p>
+  <p class="hint">Création automatique (environ 30 s) si CardBrain est connecté à ton compte (Réglages → Mythic Tools) : les cartes sont prises dans tes classeurs (exemplaires libres), celles déjà dans un autre deck restent à acheter. Sinon : nouveau deck → Importer → colle la liste copiée.</p>
   {% endif %}
 </section>
 
+{{ tabbar([("cards", "Cartes", total, false), ("shopping", "À acheter", shopping.count, false),
+           ("list", "Liste", none, false)], "Sections du brouillon") }}
+
+<section class="tab-panel" id="cards" aria-label="Cartes">
 <div class="rows">
   {% for group, entries in groups %}
   <div class="group-title">{{ "Commandant" if group == "Commander" else group|type_fr }} · {{ entries|sum(attribute="quantity") }}</div>
@@ -72,7 +76,9 @@
   {% endfor %}
   {% endfor %}
 </div>
+</section>
 
+<section class="tab-panel" id="shopping" aria-label="À acheter">
 <h2 class="section-title">À acheter · {{ shopping.count }} carte{{ "s" if shopping.count != 1 }} · {{ shopping.total_eur|eur }}</h2>
 {% if shopping.cards %}
 <div class="rows">
@@ -86,13 +92,17 @@
   </div>
   {% endfor %}
 </div>
-<pre id="shopping" class="mt10 small">{{ shopping.text }}</pre>
-<div class="actions"><button type="button" class="secondary small" data-copy="#shopping">Copier la liste d'achat</button></div>
+<pre id="shopping-list" class="mt10 small">{{ shopping.text }}</pre>
+<div class="actions"><button type="button" class="secondary small" data-copy="#shopping-list">Copier la liste d'achat</button></div>
 <p class="hint">{{ shopping.note }}</p>
 {% else %}
 <p class="muted small">Tout est disponible dans tes classeurs : rien à acheter.</p>
 {% endif %}
+</section>
 
+<section class="tab-panel" id="list" aria-label="Liste complète">
 <h2 class="section-title">Liste complète</h2>
 <pre id="export" class="small">{{ export }}</pre>
+<div class="actions"><button type="button" class="secondary small" data-copy="#export">Copier pour Mythic Tools</button></div>
+</section>
 {% endblock %}

@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Alertes de prix · CardBrain{% endblock %}
+{% block content %}
+<h1 class="page-title">Alertes de prix</h1>
+<p class="hint mt0 page-intro">Les alertes apparaissent dans Prix → Alertes et, si tu les actives, en notification sur ton téléphone.</p>
+
+<section class="block">
+  <h2>Notifications sur ce téléphone</h2>
+  <p class="small mt0">{{ devices }} appareil(s) abonné(s).</p>
+  <div class="actions">
+    <button type="button" class="small" data-push-enable>Activer les notifications</button>
+    <form method="post" action="/alerts/test"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary small">Tester</button></form>
+  </div>
+  <p class="hint">Sur iPhone, ajoute d'abord CardBrain à l'écran d'accueil (Partager → Sur l'écran d'accueil), puis active depuis l'application installée.</p>
+</section>
+
+<section class="block">
+  <h2>Seuils</h2>
+  <form method="post" action="/alerts/settings" class="thresholds">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Carte possédée : variation d'au moins <input type="text" inputmode="decimal" name="card_pct" value="{{ alert_cfg.alert_card_pct|round(1) }}"> % en un jour</label>
+    <label>… et valant au moins <input type="text" inputmode="decimal" name="card_min_eur" value="{{ alert_cfg.alert_card_min_eur|round(2) }}"> €</label>
+    <label>Collection : variation d'au moins <input type="text" inputmode="decimal" name="value_pct" value="{{ alert_cfg.alert_value_pct|round(1) }}"> % en un jour</label>
+    <button type="submit" class="secondary small">Enregistrer</button>
+  </form>
+  <p class="hint">Les cartes de ta liste de souhaits te préviennent aussi quand leur prix passe sous ta cible.</p>
+</section>
+
+<section class="block">
+  <h2>Historique de prix</h2>
+  {% if backfilling %}<p class="small mt0" data-autorefresh>Import en cours depuis MTGJSON…</p>
+  {% elif backfilled %}<p class="small mt0">90 jours d'historique importés de MTGJSON le {{ backfilled|dt }}.</p>
+  {% else %}<p class="small mt0">Importe les 90 derniers jours de prix (MTGJSON) pour avoir des courbes tout de suite. Lancé automatiquement à la première nuit.</p>{% endif %}
+  <form method="post" action="/prices/backfill"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary small" {% if backfilling %}disabled{% endif %}>Importer 90 jours d'historique</button></form>
+  <p class="hint">Prix Cardmarket (tendance, en euros) relevés chaque jour via Scryfall.</p>
+</section>
+{% endblock %}

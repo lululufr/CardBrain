@@ -134,7 +134,8 @@ async def test_admin_wishlist_alerts_and_push_endpoints(svc, db, seeded):
         resp = client.post("/wishlist", data={"csrf": csrf, "card": "Anneau solaire", "target": "1,20"})
         assert resp.status_code == 200 and "ajoutée à la liste de souhaits" in resp.text
         page = client.get("/prices").text
-        assert "Liste de souhaits" in page and "cible 1,20 €" in page and "Activer les notifications" in page
+        assert "Liste de souhaits" in page and "cible 1,20 €" in page
+        assert "Activer les notifications" in client.get("/settings/alerts").text  # moved to Réglages
         assert client.get("/sources/1").status_code == 200
         assert "Victoires" in client.get("/sources/1").text
         key = client.get("/api/push/key").json()["key"]

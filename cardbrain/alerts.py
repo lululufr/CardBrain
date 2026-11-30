@@ -113,7 +113,7 @@ def evaluate(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             arrow = "↗" if c["change_eur"] > 0 else "↘"
             n = notify(conn, "card", f"{arrow} {name} {c['change_pct']:+.0f} %",
                        f"{eur(c['old_eur'])} → {eur(c['new_eur'])}" + (f" · ×{c['quantity']}" if c["quantity"] > 1 else ""),
-                       "/prices?days=1")
+                       "/prices?days=1#movers")
             if n:
                 created.append(n)
 

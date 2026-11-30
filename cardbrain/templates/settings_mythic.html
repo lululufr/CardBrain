@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Mythic Tools · CardBrain{% endblock %}
+{% block content %}
+<h1 class="page-title">Mythic Tools</h1>
+<p class="hint mt0 page-intro">Avec ta session, CardBrain lit aussi tes decks privés, trouve tous tes decks et classeurs, et Claude peut créer ou mettre à jour des decks pour toi.</p>
+<section class="block">
+  {% if mythic.connected %}
+  <p class="mt0"><span class="pill pill-ok">connecté</span> en tant que <strong>{{ mythic.username }}</strong>
+    <span class="muted small">· vérifié le {{ mythic.checked_at|dt }}</span></p>
+  {% elif mythic.configured %}
+  <p class="mt0"><span class="pill pill-err">à vérifier</span> <span class="small">{{ mythic.message or "Session enregistrée, pas encore vérifiée." }}</span></p>
+  {% if mythic.diagnostic %}<pre class="small">{{ mythic.diagnostic|join("\n") }}</pre>{% endif %}
+  {% else %}
+  <p class="mt0 small">CardBrain n'est pas encore connecté à ton compte Mythic Tools. Sans connexion, Claude peut lire tes decks partagés mais pas en créer.</p>
+  {% endif %}
+  <details class="help" {% if not mythic.configured %}open{% endif %}>
+    <summary>Connecter (ou reconnecter) mon compte</summary>
+    <ol class="small">
+      <li>Sur un ordinateur, ouvre <a class="link" href="https://mythic.tools/dashboard" target="_blank" rel="noreferrer noopener">mythic.tools</a> connecté à ton compte.</li>
+      <li>Ouvre la console du navigateur (F12 → Console), colle ce code et valide : il copie ta session.
+        <pre id="mythic-snippet">{{ snippet }}</pre>
+        <button type="button" class="secondary small" data-copy="#mythic-snippet">Copier le code</button>
+      </li>
+      <li>Colle ici le texte copié :</li>
+    </ol>
+    <form method="post" action="/mythic/session">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <textarea name="session" rows="3" required placeholder='{"cardbrain":"mythic-session",…}' autocomplete="off" spellcheck="false"></textarea>
+      <div class="actions"><button type="submit" class="small">Enregistrer la session</button></div>
+    </form>
+    <p class="hint">Ce texte donne accès à ton compte Mythic Tools : ne le colle que dans CardBrain. Il reste dans un profil de navigateur privé sur ton serveur.</p>
+  </details>
+  {% if mythic.configured %}
+  <div class="actions">
+    <form method="post" action="/mythic/check"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary small">Vérifier la connexion</button></form>
+    <form method="post" action="/mythic/forget" data-confirm="Supprimer la session Mythic Tools de CardBrain ?"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger small">Déconnecter</button></form>
+  </div>
+  {% endif %}
+  <p class="hint">Pour que Claude puisse écrire, coche aussi « {{ scope_labels["cardbrain:write"] }} » sur la page d'autorisation quand tu (re)connectes le connecteur dans claude.ai.</p>
+</section>
+{% if journal %}
+<h2 class="section-title">Dernières actions de CardBrain dans Mythic</h2>
+<div class="rows">
+  {% for j in journal %}
+  <div class="row no-thumb">
+    <span class="minw0">
+      <span class="name">{{ {"create_deck": "Deck créé", "add_cards": "Cartes ajoutées", "delete_deck": "Deck supprimé", "update_deck": "Deck mis à jour", "link_collection": "Cartes prises dans les classeurs", "discover": "Découverte"}.get(j.action, j.action) }}{% if j.details and j.details.name %} · {{ j.details.name }}{% endif %}</span>
+      <span class="sub">{{ j.at|dt }}{% if j.target %} · {{ j.target }}{% endif %}{% if j.details and j.details.error %} · <span class="down">{{ j.details.error }}</span>{% endif %}</span>
+    </span>
+    <span class="right"><span class="pill {{ 'pill-ok' if j.status == 'ok' else 'pill-err' }}">{{ "fait" if j.status == "ok" else "échec" }}</span></span>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+{% endblock %}

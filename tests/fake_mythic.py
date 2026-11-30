@@ -3,6 +3,10 @@
 It reproduces only what the writer relies on, as observed on the real site: the deck creation form, the
 commander search, the privacy menu, the deck page menu (⋮ → Import / Delete) and the import dialog. API calls
 go to api.mythic.tools, also routed here, and are recorded for assertions.
+
+The Collection Status dialog of one card (hover preview → "In deck only" → Take from another deck) follows the
+real app's code (component CollectionTrackerModal, read 2026-11-29): option buttons holding radio inputs
+(main_option / source_mode), copy tiles naming their deck, a Save button, PUT /user/lists/{id}/collection.
 """
 
 from __future__ import annotations
@@ -54,7 +58,7 @@ create.addEventListener('click', async () => {
 });
 </script>""" + LOGIN_CHECK + "</body></html>"
 
-DECK = """<!doctype html><html><body>""" + COMMON + """
+DECK = """<!doctype html><html><head><title>Test CardBrain | Mythic Tools</title></head><body>""" + COMMON + """
 <button type="button">PRIVATE</button>
 <button id="kebab" type="button"><svg class="svg-inline--fa fa-ellipsis-vertical text-lg"></svg></button>
 <div id="menu" hidden><button type="button">Edit</button><button type="button" id="imp">Import</button>
@@ -63,6 +67,16 @@ DECK = """<!doctype html><html><body>""" + COMMON + """
   <div><button type="button">Cancel</button><button type="button" id="match2"> Update to Match Collection</button></div></div></div>
 <div id="dialog" hidden><textarea></textarea><button type="button" id="prev">Import Preview</button>
   <button type="button" id="go" hidden>Import Cards</button><div id="done" hidden>Import Completed</div></div>
+<div id="cards"><div class="row"><span>Sol Ring</span></div><div class="row"><span>Goblin Guide</span></div></div>
+<div id="preview"></div>
+<div id="tracker" hidden><h2>Collection Status</h2>
+  <button type="button" id="fromdeck"><div><input type="radio" name="main_option" value="use_from_deck">
+    <div><div>Take from another deck</div><div>1 copy is already in another deck.</div></div></div></button>
+  <div id="tiles" hidden></div>
+  <div id="srcmode" hidden><div>What should happen to the slot in <span id="srcname"></span>?</div>
+    <label><input type="radio" name="source_mode" value="leave_proxy" checked><div>Leave a proxy behind</div></label>
+    <label><input type="radio" name="source_mode" value="unlink"><div>Leave the slot unowned</div></label></div>
+  <button type="button" id="save" disabled>Save</button></div>
 <div id="confirmbox" hidden><input placeholder="Type 'delete' to confirm">
   <label><input type="checkbox" id="keep"><span>Restore cards into collection in their respective containers</span></label>
   <button type="button" id="del2">Delete</button></div>
@@ -78,6 +92,29 @@ go.addEventListener('click', async () => {
 del.addEventListener('click', () => { menu.hidden = true; confirmbox.hidden = false; });
 match.addEventListener('click', () => { menu.hidden = true; matchbox.hidden = false; });
 match2.addEventListener('click', async () => { await api('PUT', '/user/lists/42/collection/update?page=1&limit=50'); matchbox.hidden = true; });
+// Collection Status of one card, opened from the hover preview ("In deck only" = a copy sits in another deck).
+const inDecks = {'Goblin Guide': [{deck: 'Jace', list: 'Jace - Main', lc: 9001}]};
+let current = null, chosen = null;
+for (const row of document.querySelectorAll('#cards .row')) row.addEventListener('mouseenter', () => {
+  current = row.textContent.trim();
+  preview.innerHTML = inDecks[current] ? '<div><button type="button" id="status">o</button><span>In deck only</span></div>'
+                                       : '<div><span>Owned</span></div>';
+  const b = document.getElementById('status');
+  if (b) b.addEventListener('click', () => { tracker.hidden = false; tiles.hidden = true; srcmode.hidden = true; save.disabled = true; });
+});
+fromdeck.addEventListener('click', () => {
+  tiles.hidden = false;
+  tiles.innerHTML = (inDecks[current] || []).map(c => `<div class="flex flex-col cursor-pointer rounded-lg" data-lc="${c.lc}">` +
+    `<div>${current}</div><div> ${c.deck}</div><div> ${c.list}</div></div>`).join('');
+  for (const t of tiles.children) t.addEventListener('click', () => {
+    chosen = +t.dataset.lc; srcname.textContent = t.children[1].textContent.trim(); srcmode.hidden = false; save.disabled = false; });
+});
+save.addEventListener('click', async () => {
+  const mode = document.querySelector('input[name=source_mode]:checked').value;
+  await api('PUT', '/user/lists/42/collection?page=1&limit=50',
+    {cards: [{old: {list_id: 42, list_card_id: 1}, new: {list_id: 7999986, list_card_id: chosen}, source_mode: mode}]});
+  tracker.hidden = true; delete inDecks[current];
+});
 del2.addEventListener('click', async () => {
   if (document.querySelector('#confirmbox input').value !== 'delete') return;
   await fetch('https://api.mythic.tools/deck/2103999/permanently' + (keep.checked ? '?keep_cards=true' : ''), {method: 'DELETE'});
