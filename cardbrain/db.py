@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -316,6 +316,74 @@ CREATE TABLE IF NOT EXISTS value_history (
     value_eur     REAL NOT NULL,
     copies        INTEGER NOT NULL,
     unique_cards  INTEGER NOT NULL
+);
+
+-- Purchase watch ("Achat"): Vinted listings matched to a card, with their verdict.
+CREATE TABLE IF NOT EXISTS buy_listings (
+    id             INTEGER PRIMARY KEY,           -- Vinted item id
+    title          TEXT NOT NULL,
+    url            TEXT NOT NULL,
+    photo_url      TEXT,
+    price_eur      REAL NOT NULL,
+    total_eur      REAL NOT NULL,                 -- with Vinted's buyer protection fee, without shipping
+    currency       TEXT NOT NULL DEFAULT 'EUR',
+    condition      TEXT,
+    seller_id      INTEGER,
+    card_name      TEXT,                          -- English card name read in the title
+    name_lang      TEXT,                          -- 'fr' when the title gives the French name
+    oracle_id      TEXT,
+    query          TEXT,
+    quantity       INTEGER NOT NULL DEFAULT 1,
+    foil           INTEGER NOT NULL DEFAULT 0,
+    lang           TEXT,
+    set_code       TEXT,
+    ref_eur        REAL,                          -- Cardmarket value of one copy
+    ref_label      TEXT,
+    margin_eur     REAL,
+    margin_pct     REAL,
+    is_deal        INTEGER NOT NULL DEFAULT 0,
+    is_need        INTEGER NOT NULL DEFAULT 0,
+    need           TEXT,                          -- JSON: decks/wishlist it completes, fair price limit
+    status         TEXT NOT NULL,                 -- pending | match | skip
+    reason         TEXT,
+    first_seen_at  TEXT NOT NULL,
+    last_seen_at   TEXT NOT NULL,
+    evaluated_at   TEXT,
+    notified       INTEGER NOT NULL DEFAULT 0,
+    dismissed      INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS buy_listings_status ON buy_listings (status, first_seen_at);
+
+-- Vinted searches run (round robin of the targeted ones, newest listing seen by the general ones).
+CREATE TABLE IF NOT EXISTS buy_queries (
+    query        TEXT PRIMARY KEY,
+    kind         TEXT NOT NULL,
+    last_run_at  TEXT,
+    last_top_id  INTEGER,
+    last_total   INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS buy_scans (
+    id            INTEGER PRIMARY KEY,
+    trigger       TEXT NOT NULL,
+    started_at    TEXT NOT NULL,
+    finished_at   TEXT,
+    status        TEXT NOT NULL,
+    message       TEXT,
+    requests      INTEGER NOT NULL DEFAULT 0,
+    listings      INTEGER NOT NULL DEFAULT 0,
+    matched       INTEGER NOT NULL DEFAULT 0,
+    new_listings  INTEGER NOT NULL DEFAULT 0,
+    deals         INTEGER NOT NULL DEFAULT 0,
+    needs         INTEGER NOT NULL DEFAULT 0,
+    seconds       INTEGER
+);
+
+-- Cardmarket prices of every paper printing of a card (Scryfall), kept a few days.
+CREATE TABLE IF NOT EXISTS buy_ref_prices (
+    oracle_id   TEXT PRIMARY KEY,
+    printings   TEXT NOT NULL,
+    checked_at  REAL NOT NULL
 );
 """
 

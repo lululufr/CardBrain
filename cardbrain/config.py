@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     refresh_token_ttl_seconds: int = 60 * 60 * 24 * 30
     max_oauth_clients: int = 50
 
+    # Purchase watch: the Vinted site searched (anonymously, no account).
+    vinted_host: str = "www.vinted.fr"
+
     # Set to "systemd" by deploy/cardbrain.service: enables the update page actions.
     updater: str | None = None
 
