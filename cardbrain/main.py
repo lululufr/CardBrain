@@ -71,8 +71,6 @@ async def serve(settings: Settings) -> None:
     scheduler.add_job(daily, CronTrigger.from_crontab(settings.sync_cron, timezone=settings.timezone),
                       id="daily-sync", max_instances=1, coalesce=True)
     scheduler.add_job(svc.provider.purge_expired, "interval", hours=1, id="purge-oauth")
-    # Purchase watch: checks every 15 min whether a Vinted scan is due (interval chosen by the user).
-    scheduler.add_job(svc.buy.tick, "interval", minutes=15, id="buy-watch", max_instances=1, coalesce=True)
     # Shortly after start: fill in Scryfall data and functional tags if missing or stale.
     scheduler.add_job(svc.enricher.daily, "date",
                       run_date=datetime.now(ZoneInfo(settings.timezone)) + timedelta(seconds=20), id="startup-enrich")

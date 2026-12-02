@@ -16,7 +16,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from . import alerts, arena, buy, collection, deckservices, drafts, library, prices
+from . import alerts, arena, collection, deckservices, drafts, library, prices
 from .analysis import ownership, tags_by_oracle
 from .external.http import ExternalError
 from .external.scryfall import TAGS, upsert_oracle_cards
@@ -80,12 +80,6 @@ card_availability shows free vs. committed copies; deck_changes / collection_cha
 Mythic Tools between syncs; deck_game_stats gives wins/losses recorded in Mythic.
 Wishlist: wishlist_add the cards you recommend buying (with a target price when relevant): the user is notified
 on their phone when the price is reached; price_alerts lists recent price notifications.
-
-Buying on Vinted: vinted_deals lists the Vinted listings CardBrain's purchase watch found (anonymous scans every
-few hours, within the user's language/price criteria): `deals` are profitable against Cardmarket (margin after
-Vinted's buyer fee and shipping), `for_decks` complete a deck, a draft or the wishlist at a fair price. Each comes
-with its Vinted link. Use it when the user asks whether there is anything worth buying right now; give the link,
-the price, the Cardmarket value and remind them to check the photos (printing, condition) before buying.
 
 Prices: price_report gives the library value over time, gainers/losers and valuable cards sitting in binders
 (daily Cardmarket snapshots, history starts when tracking began); price_history gives one card's curve.
@@ -833,45 +827,6 @@ def build_public_app(svc: Services) -> Starlette:
         """Daily price history (EUR, EUR foil, USD) of each owned printing of a card since tracking started."""
         result = await q(prices.card_history, card)
         return result or {"found": False, "message": f"'{card}' n'est pas dans la bibliothèque."}
-
-    # --- purchase watch (Vinted) ------------------------------------------------------------------
-
-    @server.tool(annotations=READ_ONLY_EXTERNAL)
-    async def vinted_deals(
-        since_hours: Annotated[float | None, Field(ge=1, le=168, description="Only listings first seen in the last N hours (e.g. since the previous check)")] = None,
-        limit: Annotated[int, Field(ge=1, le=50)] = 15,
-        refresh: Annotated[bool, Field(description="Start a new Vinted scan in the background (refused if the last one is under 10 minutes old)")] = False,
-    ) -> dict[str, Any]:
-        """Magic cards for sale on Vinted found by CardBrain's purchase watch, with their links. `deals`: listings
-        whose Cardmarket value (the printing named in the title, else the cheapest printing) exceeds the total cost
-        (price + Vinted buyer fee + estimated shipping) by the user's margins, best margin first. `for_decks`: cards
-        missing from the user's decks/drafts or on their wishlist, at a fair price. Results come from the scans already
-        run (automatic every few hours when enabled); prefer them over refresh=true, which costs Vinted requests."""
-        started = message = None
-        if refresh:
-            started, message = svc.buy.start_background("mcp")
-
-        def run(conn):
-            deals = [buy.public_listing(d) for d in buy.results(conn, "deal", since_hours=since_hours, limit=limit)]
-            needs = [buy.public_listing(d) for d in buy.results(conn, "need", since_hours=since_hours, limit=limit)]
-            return deals, needs, buy.get_criteria(conn)
-        deals, needs, criteria = await q(run)
-        state = svc.buy.status()
-        last = state["last_scan"] or {}
-        return {k: v for k, v in {
-            "deals": deals, "for_decks": needs,
-            "last_scan": {"at": last.get("started_at"), "status": last.get("status"), "message": last.get("message"),
-                          "vinted_requests": last.get("requests")} if last else None,
-            "automatic_scans": f"toutes les {criteria['interval_hours']} h" if criteria["enabled"] else "désactivées",
-            "next_scan": state["next_scan"], "blocked_until": state["blocked_until"],
-            "refresh": {"started": started, "message": message} if refresh else None,
-            "criteria": {"languages": criteria["languages"], "unknown_language_ok": criteria["allow_unknown_lang"],
-                         "price_eur": [criteria["min_price"], criteria["max_price"]],
-                         "shipping_estimate_eur": criteria["shipping_eur"],
-                         "min_margin": f"{criteria['min_margin_eur']:g} € et {criteria['min_margin_pct']:g} %"},
-            "note": "Annonces vues ces 7 derniers jours, peut-être déjà vendues. Valeur = tendance Cardmarket via "
-                    "Scryfall : vérifier l'impression et l'état sur les photos avant d'acheter.",
-        }.items() if v is not None}
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=True, openWorldHint=True))
     async def trigger_sync() -> dict[str, Any]:

@@ -95,3 +95,23 @@ def test_image_fr_migration_requeues_french_lookup(tmp_path):
     db.init()
     with db.tx() as conn:
         assert conn.execute("SELECT fr_checked_at FROM oracle_cards WHERE oracle_id = 'x'").fetchone()[0] is None
+
+
+def test_removed_purchase_watch_is_cleaned_from_old_databases(tmp_path):
+    from cardbrain.db import Database
+
+    db = Database(tmp_path / "old.db")
+    db.init()
+    with db.tx() as conn:  # what the removed Vinted purchase watch left behind
+        conn.execute("CREATE TABLE buy_listings (id INTEGER PRIMARY KEY, title TEXT)")
+        conn.execute("CREATE INDEX buy_listings_title ON buy_listings (title)")
+        conn.execute("CREATE TABLE buy_scans (id INTEGER PRIMARY KEY)")
+        conn.execute("INSERT INTO app_settings (key, value) VALUES ('buy_criteria', '{}'), ('buy_watch', '{}')")
+        conn.execute("INSERT INTO notifications (created_at, kind, title, body, url) "
+                     "VALUES ('now', 'buy', '🛒 Sol Ring', '', '/buy'), ('now', 'price', 'Hausse', '', NULL)")
+    db.init()
+    with db.tx() as conn:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
+        assert not {t for t in tables if t.startswith("buy_")}
+        assert not conn.execute("SELECT 1 FROM app_settings WHERE key LIKE 'buy%'").fetchone()
+        assert [r[0] for r in conn.execute("SELECT kind FROM notifications")] == ["price"]

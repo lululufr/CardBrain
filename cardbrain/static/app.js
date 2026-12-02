@@ -429,8 +429,7 @@ function initAutoRefresh() {
   poller = setInterval(async () => {
     try {
       const s = await (await fetch("/api/status")).json();
-      const busy = s.sync_running || s.update_pending || ["checking", "running"].includes(s.update_state) || s.enrich.tags_running
-        || s.buy_running;
+      const busy = s.sync_running || s.update_pending || ["checking", "running"].includes(s.update_state) || s.enrich.tags_running;
       if (!busy) {
         clearInterval(poller);
         navigate(location.href, { replace: true, keepScroll: true });

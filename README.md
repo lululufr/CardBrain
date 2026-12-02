@@ -54,7 +54,6 @@ Pont auto-hébergé entre **Mythic Tools** (tes decks et classeurs Magic) et **C
 | `shopping_list` | Cartes à acheter pour un deck, avec prix et total, prête à coller dans Cardmarket |
 | `price_report` | Valeur de la collection dans le temps, plus fortes hausses / baisses (pondérées par tes quantités, foil compris), cartes les plus chères, valeur qui dort dans les classeurs |
 | `price_history` | Historique quotidien du prix de chaque impression possédée d'une carte |
-| `vinted_deals` | Annonces Vinted trouvées par la veille d'achat : rentables face à Cardmarket, ou qui complètent un deck / la liste de souhaits, avec le lien |
 | `trigger_sync` | Relance une synchronisation |
 
 Exemple : *« Construis-moi un deck Commander autour de Niv-Mizzet avec mes cartes, vise le bracket 3, et
@@ -141,27 +140,6 @@ la collection entière. Les alertes apparaissent dans l'onglet Prix et arrivent 
 téléphone (bouton « Activer les notifications » ; sur iPhone, installe d'abord l'application sur l'écran
 d'accueil). Au premier passage nocturne, CardBrain importe aussi **90 jours d'historique** depuis
 [MTGJSON](https://mtgjson.com/) pour que les courbes soient utiles tout de suite.
-
-### Achat sur Vinted
-
-L'onglet **Achat** surveille les cartes Magic à l'unité mises en vente sur [Vinted](https://www.vinted.fr) et te
-montre deux listes, avec le lien de chaque annonce :
-
-- **Rentables** : la cote Cardmarket (impression citée dans le titre, édition ou numéro, sinon la moins chère)
-  dépasse le prix + la protection acheteurs Vinted + le port estimé d'au moins ta marge (5 € et 30 % par défaut) ;
-- **Mes decks** : les cartes qui manquent à tes decks et brouillons, ou de ta liste de souhaits, à un prix correct
-  (cote + 10 %, ou ton prix cible).
-
-Tes **critères** : langues acceptées (lues dans le titre : VF, ENG, ITA…), prix minimum et maximum, état, port
-estimé, marges, recherches générales. Lots, decks, proxys, cartes gradées et produits scellés sont écartés.
-
-Vinted est lu **anonymement** (aucun compte, aucune connexion) via sa page de catalogue publique, et avec
-parcimonie : un budget de requêtes par recherche (8 par défaut, 96 annonces par requête), espacées de plusieurs
-secondes ; les cartes recherchées passent à tour de rôle et une deuxième page n'est lue que si la première était
-entièrement nouvelle. Si Vinted refuse une requête, la veille se met en pause 6 h. Changer un critère réévalue
-les annonces déjà vues sans nouvelle requête. La recherche automatique (toutes les 2 à 24 h) est désactivée tant
-que tu ne l'actives pas ; une notification t'avertit des nouvelles trouvailles. Claude y accède avec
-`vinted_deals` : par exemple une tâche programmée qui demande « y a-t-il quelque chose de rentable en ce moment ? ».
 
 ### En français
 

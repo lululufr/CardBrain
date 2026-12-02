@@ -54,40 +54,6 @@ FRENCH = {"o-solring": {"printed_name": "Anneau solaire", "printed_type_line": "
                         "image_uris": {"normal": "https://cards.scryfall.io/normal/front/f/r/solring-fr.jpg"}}}
 
 
-# Paper printings per oracle id: (set, collector number, eur, eur_foil). Default: one printing at the card price.
-PRINTINGS: dict[str, list[tuple[str, str, float | None, float | None]]] = {
-    "o-jace": [("tst", "1", 3.0, 30.0)],
-    "o-solring": [("c21", "263", 1.0, 3.0), ("cmm", "703", 9.0, 25.0)],
-}
-
-# Vinted search pages served by the fake www.vinted.fr: search text (lowercase) -> list of pages of items.
-VINTED: dict[str, list[list[dict]]] = {}
-VINTED_CALLS: list[dict[str, str]] = []
-VINTED_BLOCKED: set[str] = set()   # search texts answered with HTTP 403
-
-
-def vinted_item(item_id, title, price, *, fee=None, brand="Magic: The Gathering", condition="Très bon état",
-                currency="EUR"):
-    """A Vinted catalog item, shaped like the "productItem" objects of the real page."""
-    fee = round(0.7 + price * 0.05, 2) if fee is None else fee
-    return {"id": item_id, "title": title, "url": f"/items/{item_id}-{title.lower().replace(' ', '-')}",
-            "favouriteCount": 1, "price": {"amount": f"{price:.2f}", "currencyCode": currency},
-            "serviceFee": {"amount": f"{fee:.2f}", "currencyCode": currency},
-            "totalItemPrice": {"amount": f"{price + fee:.2f}", "currencyCode": currency}, "isPromoted": False,
-            "thumbnailUrl": f"https://images1.vinted.net/t/{item_id}/310x430/x.webp", "user": {"id": 77, "isBusiness": False},
-            "itemBox": {"firstLine": brand, "secondLine": condition, "exposure": "$undefined"}}
-
-
-def vinted_page(items, page=1, total_pages=1) -> str:
-    """HTML of a catalog page: the data sits in Next.js flight chunks, like on the real site."""
-    flight = "0:[" + ",".join(json.dumps({"id": i["id"], "productItem": i}) for i in items) + "]\n"
-    flight += "1:" + json.dumps({"pagination": {"current_page": page, "per_page": 96, "total_entries": len(items) * total_pages,
-                                                "total_pages": total_pages}}) + "\n"
-    half = len(flight) // 2  # split in two chunks, as the real page does
-    chunks = "".join(f'<script>self.__next_f.push([1,{json.dumps(part)}])</script>' for part in (flight[:half], flight[half:]))
-    return f"<!doctype html><html><body><div>catalogue</div>{chunks}</body></html>"
-
-
 def with_price(card):
     if card["id"] in PRICES:
         return {**card, "prices": {**card["prices"], "eur": str(PRICES[card["id"]])}}
@@ -104,18 +70,7 @@ def handler(request: httpx.Request) -> httpx.Response:
     url = urlsplit(str(request.url))
     qs = {k: v[0] for k, v in parse_qs(url.query).items()}
     body = json.loads(request.content) if request.content else {}
-    if url.hostname == "www.vinted.fr" and url.path == "/catalog":
-        text = qs.get("search_text", "").lower()
-        VINTED_CALLS.append(qs)
-        if text in VINTED_BLOCKED:
-            return httpx.Response(403, text="<html>blocked</html>")
-        pages = VINTED.get(text, [[]])
-        page = int(qs.get("page", 1))
-        items = pages[page - 1] if page <= len(pages) else []
-        return httpx.Response(200, text=vinted_page(items, page, len(pages)), headers={"content-type": "text/html"})
     if url.hostname == "api.scryfall.com":
-        if url.path == "/catalog/card-names":
-            return httpx.Response(200, json={"object": "catalog", "data": sorted(CARDS) + ["_____ Goblin", "Secret Lair"]})
         if url.path == "/cards/collection":
             data, missing = [], []
             for ident in body["identifiers"]:
@@ -129,17 +84,6 @@ def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json=card) if card else httpx.Response(404, json={"details": "No card"})
         if url.path == "/cards/search":
             q = qs.get("q", "")
-            if q.startswith("oracleid:") and "game:paper" in q:  # printings with prices (purchase watch)
-                oid = q.split()[0][len("oracleid:"):]
-                if oid not in BY_ORACLE:
-                    return httpx.Response(404, json={"details": "No cards found"})
-                card = BY_ORACLE[oid]
-                eur = card["prices"]["eur"]
-                rows = PRINTINGS.get(oid) or [("tst", "1", float(eur) if eur else None, None)]
-                data = [{**card, "set": st, "collector_number": num,
-                         "prices": {"eur": str(e) if e is not None else None, "eur_foil": str(f) if f is not None else None}}
-                        for st, num, e, f in rows]
-                return httpx.Response(200, json={"total_cards": len(data), "has_more": False, "data": data})
             if q.startswith("oracleid:"):
                 oid = q.split()[0][len("oracleid:"):]
                 if oid not in FRENCH:

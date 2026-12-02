@@ -66,7 +66,7 @@ h2 { font-size: 13px; margin: 0 0 10px; font-weight: 600; color: var(--muted); t
 .back svg { flex: none; width: 24px; height: 24px; }
 .back span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbar .spacer { flex: 1; }
-.nav { position: fixed; inset: auto 0 0 0; z-index: 20; display: grid; grid-template-columns: repeat(5, 1fr);
+.nav { position: fixed; inset: auto 0 0 0; z-index: 20; display: grid; grid-template-columns: repeat(4, 1fr);
        height: calc(var(--nav-h) + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom);
        background: var(--surface); border-top: 1px solid var(--border); }
 .nav a { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -395,20 +395,3 @@ html:has(.drawer[open]) { overflow: hidden; }
 .chev { width: 18px; height: 18px; color: var(--muted); }
 .setting .dot-inline { margin: 0 0 0 6px; }
 .setting .dot-inline.err { background: var(--down); }
-
-/* --- purchase watch (Vinted) ------------------------------------------------------------------------ */
-.buy-head { margin: 4px 0 0; }
-.buy-head .page-title { margin: 0 2px; }
-.buy-row { align-items: start; }
-.thumb.tall { height: 62px; object-fit: cover; }
-.buy-row .name .pill { padding: 0 6px; font-size: 11px; font-weight: 500; vertical-align: 1px; }
-.buy-price { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
-.buy-price b { font-size: 15px; }
-.buy-price form { margin: 4px 0 0; }
-.buy-form .block > .check { display: flex; }
-.buy-form .thresholds { margin-top: 6px; }
-.buy-form select { margin-left: 4px; }
-.buy-form > button { width: 100%; margin-bottom: 14px; }
-@media (min-width: 640px) { .buy-form > button { width: auto; } }
-.check-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
-@media (min-width: 640px) { .check-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }

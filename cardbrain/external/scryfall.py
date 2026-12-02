@@ -265,25 +265,6 @@ class Scryfall:
         return {"name_fr": face(best, "printed_name"), "type_line_fr": face(best, "printed_type_line"),
                 "text_fr": face(best, "printed_text"), "image_fr": images.get("normal")}
 
-    async def card_names(self) -> list[str]:
-        """Every card name of Magic (Scryfall catalog, ~35 000 names), cached for a week."""
-        data = await self.http.get_json(f"{API}/catalog/card-names", ttl=7 * 24 * 3600)
-        return [n for n in data.get("data", []) if isinstance(n, str)]
-
-    async def printings(self, oracle_id: str) -> list[dict[str, Any]]:
-        """Paper printings of a card with their Cardmarket prices (EUR, EUR foil), cheapest first."""
-        try:
-            data = await self.http.get_json(f"{API}/cards/search", params={
-                "q": f"oracleid:{oracle_id} game:paper", "unique": "prints", "order": "eur", "dir": "asc"})
-        except NotFoundError:
-            return []
-        out = []
-        for card in data.get("data", []):
-            prices = card.get("prices") or {}
-            out.append({"set": card.get("set"), "number": card.get("collector_number"),
-                        "eur": _float(prices.get("eur")), "eur_foil": _float(prices.get("eur_foil"))})
-        return out
-
     async def named(self, name: str) -> dict[str, Any] | None:
         try:
             card = await self.http.get_json(f"{API}/cards/named", params={"fuzzy": name}, ttl=7 * 24 * 3600)

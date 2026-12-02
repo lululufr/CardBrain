@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
-from . import alerts, arena, buy, collection, drafts, library, prices, store, updates
+from . import alerts, arena, collection, drafts, library, prices, store, updates
 from .config import Settings
 from .external.http import ExternalError
 from .db import Database, utcnow
@@ -107,26 +107,6 @@ def format_datetime(value: str | None, tz: str) -> str:
     return dt.strftime("%d/%m/%Y %H:%M")
 
 
-def format_ago(value: str | None) -> str:
-    """ISO date -> 'il y a 3 h' (French, coarse)."""
-    from datetime import UTC, datetime
-
-    if not value:
-        return "—"
-    try:
-        dt = datetime.fromisoformat(value)
-    except ValueError:
-        return value
-    seconds = (datetime.now(UTC) - (dt if dt.tzinfo else dt.replace(tzinfo=UTC))).total_seconds()
-    if seconds < 90:
-        return "à l'instant"
-    if seconds < 3600:
-        return f"il y a {round(seconds / 60)} min"
-    if seconds < 86400 * 1.5:
-        return f"il y a {round(seconds / 3600)} h"
-    return f"il y a {round(seconds / 86400)} j"
-
-
 def format_day(value: str | None) -> str:
     if not value:
         return "—"
@@ -181,7 +161,7 @@ def _export_text(deck) -> str:
 
 
 def _section(path: str) -> str:
-    for prefix, name in (("/library", "library"), ("/cards", "library"), ("/prices", "prices"), ("/buy", "buy"),
+    for prefix, name in (("/library", "library"), ("/cards", "library"), ("/prices", "prices"),
                          ("/settings", "settings"), ("/access", "settings"), ("/oauth", "settings"),
                          ("/system", "settings"), ("/drafts", "sources"), ("/practice", "sources")):
         if path.startswith(prefix):
@@ -208,7 +188,6 @@ def build_admin_app(svc: Services) -> FastAPI:
     templates.env.filters["tag_fr"] = lambda t: TAG_LABELS.get(t, t)
     templates.env.filters["dt"] = lambda v: format_datetime(v, settings.timezone)
     templates.env.filters["day"] = format_day
-    templates.env.filters["ago"] = format_ago
     templates.env.filters["eur"] = format_eur
     templates.env.filters["mana"] = mana_html
     templates.env.filters["identity"] = identity_html
@@ -217,7 +196,7 @@ def build_admin_app(svc: Services) -> FastAPI:
         f"{urlparse(u).scheme}://{urlparse(u).netloc}" for u in settings.redirect_uri_allowlist
     })
     csp = (
-        "default-src 'self'; img-src 'self' data: https://*.scryfall.io https://mythictools.io https://*.vinted.net; "
+        "default-src 'self'; img-src 'self' data: https://*.scryfall.io https://mythictools.io; "
         "style-src 'self'; "
         "script-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
         f"form-action 'self' {' '.join(redirect_origins)}"
@@ -366,7 +345,6 @@ def build_admin_app(svc: Services) -> FastAPI:
             "update_state": (info["status"] or {}).get("state"),
             "update_pending": info["pending_request"],
             "enrich": svc.enricher.status(),
-            "buy_running": svc.buy.running,
         })
 
     @app.get("/api/prices/value")
@@ -741,61 +719,6 @@ def build_admin_app(svc: Services) -> FastAPI:
         except (ValueError, TypeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return JSONResponse({"ok": True, "devices": svc.push.count()})
-
-    # --- purchase watch ("Achat": Vinted) -------------------------------------------------------------
-
-    BUY_BACK = {"back_url": "/buy", "back_label": "Achat"}
-
-    @app.get("/buy", response_class=HTMLResponse)
-    def buy_page(request: Request):
-        with db.tx() as conn:
-            deals = buy.results(conn, "deal")
-            needs = buy.results(conn, "need")
-            scans = buy.scans(conn, 12)
-            skipped = buy.skipped_summary(conn)
-            criteria = buy.get_criteria(conn)
-        state = svc.buy.status()
-        watch = state["watch"] or {}
-        # How often each targeted search comes round with the current budget (general searches go first).
-        per_scan = max(1, criteria["requests_per_scan"] - min(len(criteria["broad_queries"]),
-                                                              max(1, criteria["requests_per_scan"] // 2)))
-        cycle_hours = -(-(watch.get("queries") or 0) // per_scan) * criteria["interval_hours"]
-        return render(request, "buy.html", deals=deals, needs=needs, scans=scans, skipped=skipped,
-                      criteria=criteria, state=state, cycle_hours=cycle_hours, langs=buy.LANGS)
-
-    @app.get("/buy/criteria", response_class=HTMLResponse)
-    def buy_criteria_page(request: Request):
-        with db.tx() as conn:
-            criteria = buy.get_criteria(conn)
-        return render(request, "buy_criteria.html", criteria=criteria, langs=buy.LANGS, conditions=buy.MIN_CONDITIONS,
-                      intervals=buy.INTERVALS, **BUY_BACK)
-
-    @app.post("/buy/criteria", dependencies=[Depends(check_csrf)])
-    async def buy_criteria_save(request: Request):
-        form = await request.form()
-        values = {key: form.get(key) for key in (
-            "interval_hours", "requests_per_scan", "min_price", "max_price", "min_condition", "shipping_eur",
-            "min_margin_eur", "min_margin_pct", "need_tolerance_pct", "broad_queries")}
-        values.update({key: key in form for key in (
-            "enabled", "allow_unknown_lang", "watch_decks", "watch_wishlist", "notify")})
-        values["languages"] = form.getlist("languages")
-        with db.tx() as conn:
-            criteria = buy.set_criteria(conn, values)
-        svc.buy.reevaluate_background()  # local only: no Vinted request
-        msg = "Critères enregistrés, annonces déjà vues réévaluées."
-        if criteria["enabled"]:
-            msg += f" Recherche automatique toutes les {criteria['interval_hours']} h."
-        return back("/buy/criteria", ok=msg)
-
-    @app.post("/buy/scan", dependencies=[Depends(check_csrf)])
-    async def buy_scan():  # async: the scan task needs the server's event loop
-        started, message = svc.buy.start_background("manual")
-        return back("/buy", ok=message) if started else back("/buy", err=message)
-
-    @app.post("/buy/{listing_id}/dismiss", dependencies=[Depends(check_csrf)])
-    def buy_dismiss(listing_id: int):
-        svc.buy.dismiss(listing_id)
-        return back("/buy", ok="Annonce masquée.")
 
     # --- Mythic Tools connection (writes) -------------------------------------------------------------
 
