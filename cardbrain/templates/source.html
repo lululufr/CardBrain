@@ -33,7 +33,18 @@
       </div>
     </details>
   </div>
-  {% if linked and linked.total %}
+  {% set marks = (src.collection_status or {}).summary %}
+  {% if marks %}
+  <div class="marks mt10" aria-label="Statut dans ta collection (marqueurs Mythic)">
+    {% for key in ("owned", "proxy", "exact_match", "alt_version", "in_deck_only", "none", "unknown") if marks.get(key) %}
+    <span class="pill"><span class="mark mark-{{ key }}" aria-hidden="true"></span>{{ fr.marker[key] }} {{ marks[key] }}</span>
+    {% endfor %}
+  </div>
+  {% if can_write and (marks.get("exact_match") or marks.get("alt_version")) %}
+  <form method="post" action="/sources/{{ src.id }}/link" class="mt10" data-confirm="Prendre dans tes classeurs les cartes libres qui manquent à ce deck (Update to Match Collection dans Mythic) ?">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary small">Prendre les cartes dans mes classeurs</button></form>
+  {% endif %}
+  {% elif linked and linked.total %}
   <p class="small mt10">Relié à la collection : <strong class="{{ 'up' if linked.linked >= linked.total }}">{{ linked.linked }}/{{ linked.total }}</strong> cartes
     {% if can_write and linked.linked < linked.total %}
     <form method="post" action="/sources/{{ src.id }}/link" class="inline" data-confirm="Prendre dans tes classeurs les cartes libres qui manquent à ce deck (Update to Match Collection dans Mythic) ?">
@@ -60,7 +71,7 @@
   {% for c in cards %}
   {% call card_row(c.oracle_id, "row compact") %}
     {{ thumb(c.image_url, c.colors, c.name_fr or c.name) }}
-    <span class="minw0"><span class="name">{% if c.quantity > 1 %}<span class="qty">{{ c.quantity }}×</span> {% endif %}{{ c.name_fr or c.name }}{% if c.foil %} <span class="pill">foil</span>{% endif %}</span></span>
+    <span class="minw0"><span class="name">{% if c.quantity > 1 %}<span class="qty">{{ c.quantity }}×</span> {% endif %}{{ c.name_fr or c.name }}{% if c.collection and c.collection != "owned" %}<span class="mark mark-{{ c.collection }}" role="img" title="{{ fr.marker[c.collection] }}" aria-label="{{ fr.marker[c.collection] }}"></span>{% endif %}{% if c.foil %} <span class="pill">foil</span>{% endif %}</span></span>
     <span class="right">{{ c.mana_cost|mana }}</span>
   {% endcall %}
   {% endfor %}

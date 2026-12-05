@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.routes import create_protected_resource_routes
@@ -30,11 +30,18 @@ INSTRUCTIONS = """\
 CardBrain gives you the user's Magic: The Gathering collection (synced from Mythic Tools) plus deckbuilding
 tools backed by Scryfall, Commander Spellbook and EDHREC. The user plays mostly Commander and writes in French.
 
-Library: every card found in the synced Mythic Tools decks and binders. Each result says how many copies the
-user owns and where they are (binder, or deck + board), so you can say which deck to pull a card from.
+Library: every card found in the synced Mythic Tools decks and binders. Mythic Tools is the source of truth for
+what the user owns: a copy is owned when it is in a box/binder, or in a deck that Mythic links to the collection.
+A deck card NOT linked to the collection (proxy, planned, borrowed…) is not owned, whatever the deck says; a binder
+copy taken by a deck is counted once, in that deck. Every count (quantity, owned, free, value, stats) follows this
+rule. Each result says how many copies the user owns and where they are (binder, or deck + board, `from` = the
+binder it came from), so you can say which deck to pull a card from; `planned_in` lists deck slots that are not
+owned. Never contradict Mythic: if the user says they own a card Mythic does not count, tell them to add it to
+their collection (or link the deck) in Mythic Tools, then trigger_sync.
 
 Searching (never read the whole library card by card):
-- search_library takes Scryfall syntax over the OWNED cards: `otag:removal id<=ur f:commander`,
+- search_library takes Scryfall syntax over the OWNED cards (a search on deck:/board: also lists the deck's
+  cards that are not owned, with quantity 0): `otag:removal id<=ur f:commander`,
   `o:"whenever you cast" t:creature mv<=3`, `(otag:ramp or otag:mana-rock) -t:land order:edhrec`,
   `kw:flying pow>=4`, `is:commander`, `in:binder qty>=2`, `deck:Jace board:main`.
 - otag: uses Scryfall Tagger functional tags (ramp, draw, removal, board-wipe, counterspell, tutor,
@@ -74,6 +81,13 @@ existing deck. mythic_discover finds every deck and binder of the account (priva
 has to paste links.
 
 MTG Arena: arena_export gives Arena's import text for a deck/draft and lists cards missing from Arena.
+Mythic collection markers: every card of a synced deck carries the marker Mythic shows on it (get_deck: field
+`collection`, plus a per-deck summary): owned (taken from the collection; from = its box/binder), proxy,
+exact_match (a free copy of that printing sits in a binder), alt_version (a free copy of another printing),
+in_deck_only (all the user's copies are in other decks) or none (not owned). deck_collection_status gives the
+detail card by card (which binder, which printing, which other deck) and, without `deck`, the counts for every deck.
+Act on them: exact_match / alt_version → mythic_link_collection; in_deck_only → mythic_take_from_decks (only
+when the user asks); none → shopping_list. Markers are known only when the last sync used the Mythic session.
 Collection management: shopping_list = what to buy for a deck (other decks' copies count as to buy);
 plan_deck_build tells where to take each card (binders, other decks, to buy);
 card_availability shows free vs. committed copies; deck_changes / collection_changes show what changed in
@@ -152,9 +166,10 @@ def build_public_app(svc: Services) -> Starlette:
                     marks = ", ".join("?" * len(batch))
                     for r in conn.execute(
                         "SELECT lower(c.name) AS n, lower(substr(c.name, 1, instr(c.name || ' //', ' //') - 1)) AS f, "
-                        f"SUM(e.quantity) AS qty FROM cards c JOIN entries e ON e.scryfall_id = c.scryfall_id "
-                        f"WHERE lower(c.name) IN ({marks}) OR lower(substr(c.name, 1, instr(c.name || ' //', ' //') - 1)) "
-                        f"IN ({marks}) GROUP BY c.name", batch + batch,
+                        f"SUM(e.copies_here) AS qty FROM cards c JOIN entries e ON e.scryfall_id = c.scryfall_id "
+                        f"WHERE e.copies_here > 0 AND (lower(c.name) IN ({marks}) OR "
+                        f"lower(substr(c.name, 1, instr(c.name || ' //', ' //') - 1)) IN ({marks})) GROUP BY c.name",
+                        batch + batch,
                     ):
                         result[r["n"]] = result.get(r["n"], 0) + r["qty"]
                         if r["f"] != r["n"]:  # double-faced: also answer to the front face name
@@ -233,9 +248,25 @@ def build_public_app(svc: Services) -> Starlette:
         deck: Annotated[str, Field(description="Source id, Mythic id or name of a deck or list (see list_sources)")],
     ) -> dict[str, Any]:
         """Full contents of a synced deck or binder, grouped by board (commander/main/sideboard/maybeboard)
-        and card type, with counts, value and deck metadata (format, commander, Mythic bracket)."""
+        and card type, with counts, value and deck metadata (format, commander, Mythic bracket). Deck cards carry
+        their Mythic collection marker (`collection`: owned, proxy, exact_match, alt_version, in_deck_only, none),
+        summed up in `collection_status`; deck_collection_status says where the copies are."""
         result = await q(library.get_source_contents, deck)
         return result or {"found": False, "message": f"Aucun deck ou liste ne correspond à '{deck}'."}
+
+    @server.tool(annotations=READ_ONLY)
+    async def deck_collection_status(
+        deck: Annotated[str | None, Field(description="Synced deck name/id. Omit for an overview of every deck")] = None,
+        statuses: Annotated[list[Literal["owned", "proxy", "exact_match", "alt_version", "in_deck_only", "none"]] | None,
+                            Field(description="Only list cards with these markers (the summary still counts all)")] = None,
+    ) -> dict[str, Any]:
+        """Mythic Tools collection markers of a deck's cards, as shown on the deck page: owned (taken from the
+        collection, with the box/binder it came from), proxy, exact_match (a free copy of the same printing is in
+        a box/binder), alt_version (a free copy of another printing), in_deck_only (every copy is in other decks,
+        named), none (not owned, with price). Says which tool acts on each group. Without `deck`: how many copies
+        of each deck have each marker."""
+        result = await q(collection.deck_collection_status, deck, statuses)
+        return result or {"found": False, "message": f"Aucun deck synchronisé ne correspond à '{deck}' (list_sources)."}
 
     @server.tool(annotations=READ_ONLY)
     async def check_cards(
@@ -726,7 +757,8 @@ def build_public_app(svc: Services) -> Starlette:
     async def card_availability(
         cards: Annotated[list[str], Field(description="Card names (English or French)")],
     ) -> dict[str, Any]:
-        """For each card: copies owned, copies free in binders, and copies already committed to decks (which)."""
+        """For each card, as Mythic counts it: copies owned, copies free in binders, copies a deck took from the
+        collection (which deck), and deck slots not linked to the collection (planned_in_decks, not owned)."""
         return {"cards": await q(collection.availability, cards)}
 
     @server.tool(annotations=READ_ONLY)

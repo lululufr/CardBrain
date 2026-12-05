@@ -267,10 +267,11 @@ def record_value(conn, day: str) -> None:
     from .prices import UNIT_PRICE_SQL
 
     row = conn.execute(f"""
-        SELECT ROUND(SUM(e.quantity * COALESCE({UNIT_PRICE_SQL}, 0)), 2) AS value,
-               SUM(e.quantity) AS copies, COUNT(DISTINCT COALESCE(c.oracle_id, c.name)) AS uniq
+        SELECT ROUND(SUM(e.copies_here * COALESCE({UNIT_PRICE_SQL}, 0)), 2) AS value,
+               SUM(e.copies_here) AS copies, COUNT(DISTINCT COALESCE(c.oracle_id, c.name)) AS uniq
         FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id
         LEFT JOIN price_history ph ON ph.scryfall_id = e.scryfall_id AND ph.day = ?
+        WHERE e.copies_here > 0
     """, (day,)).fetchone()
     conn.execute(
         "INSERT INTO value_history (day, value_eur, copies, unique_cards) VALUES (?, ?, ?, ?) "

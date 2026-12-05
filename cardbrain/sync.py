@@ -109,6 +109,12 @@ class SyncService:
         link = parse_link(url)
         result = prefetched or await self.fetcher.fetch(link)
         snapshot = parse_deck_payload(result.payload) if link.kind == "deck" else parse_list_payload(result.payload)
+        if prefetched is None:
+            # Read anonymously: Mythic only compares a deck with the collection of the signed-in user, so a missing
+            # marker means "unknown" here, never "not owned".
+            for entry in snapshot.entries:
+                if entry.status not in ("owned", "proxy"):
+                    entry.status, entry.matches = None, None
         formats = parse_formats_payload(result.formats) if result.formats else {}
         with self.db.tx() as conn:
             if formats:

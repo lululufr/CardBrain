@@ -333,6 +333,9 @@ MIGRATIONS = [
     ("entries", "linked", "TEXT"),
     ("entries", "linked_qty", "INTEGER"),
     ("entries", "linked_from", "TEXT"),
+    ("entries", "collection_status", "TEXT"),
+    ("entries", "collection_matches", "TEXT"),
+    ("entries", "copies_here", "INTEGER"),
 ]
 # SQL run once, right after the column it belongs to has been added.
 MIGRATION_HOOKS = {

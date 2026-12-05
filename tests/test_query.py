@@ -75,7 +75,7 @@ async def test_tags_keywords_and_flags(lib):
 async def test_location_filters(lib):
     assert names(lib, "deck:jace board:commander") == ["Jace, Test"]
     assert names(lib, "in:binder") == ["Expressive Iteration", "Goblin Guide"]
-    assert names(lib, "qty>=2") == ["Expressive Iteration", "Goblin Guide", "Island"]
+    assert names(lib, "qty>=2") == ["Goblin Guide", "Island"]  # the maybeboard Iteration is planned, not owned
     assert names(lib, "is:foil") == ["Expressive Iteration"]
     assert names(lib, "f:commander -(t:land or t:artifact)") == ["Expressive Iteration", "Goblin Guide", "Jace, Test"]
 

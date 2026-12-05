@@ -184,6 +184,18 @@ a.row:active, details.card > summary:active { background: var(--accent-soft); }
 .sub { display: block; color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .right { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .qty { color: var(--muted); font-variant-numeric: tabular-nums; }
+/* Mythic collection markers: filled = in hand (owned, proxy, free in a binder), ring = not taken yet. */
+.marks { display: flex; flex-wrap: wrap; gap: 6px; }
+.mark { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin: 0 2px 1px 6px;
+        vertical-align: middle; border: 2px solid var(--muted); box-sizing: content-box; }
+.pill .mark { margin: 0 5px 1px 0; }
+.mark-owned { background: var(--up); border-color: var(--up); }
+.mark-proxy { background: var(--info); border-color: var(--info); }
+.mark-exact_match { background: var(--accent); border-color: var(--accent); }
+.mark-alt_version { border-color: var(--accent); }
+.mark-in_deck_only { background: radial-gradient(circle, var(--muted) 0 35%, transparent 40%); }
+.mark-none { border-color: var(--down); }
+.mark-unknown { border-style: dashed; }
 
 details.card > summary { list-style: none; cursor: pointer; }
 details.card > summary::-webkit-details-marker { display: none; }

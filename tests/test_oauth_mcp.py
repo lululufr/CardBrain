@@ -167,13 +167,19 @@ def test_full_oauth_flow_then_tools(public, provider, seeded):
     assert tokens["scope"] == "cardbrain:read"  # write not granted at consent
 
     stats = _call_tool(public, tokens["access_token"], "library_stats", {})
-    assert stats["sources"] == 2 and stats["copies"] == 8
+    assert stats["sources"] == 2 and stats["copies"] == 7  # the maybeboard card is planned, not owned
 
     found = _call_tool(public, tokens["access_token"], "search_library", {"query": "id<=ur o:library"})
     assert [c["name"] for c in found["cards"]] == ["Expressive Iteration"]
 
     deck = _call_tool(public, tokens["access_token"], "get_deck", {"deck": "Jace"})
     assert deck["deck"]["commander"] == "Jace, Test"
+    assert deck["collection_status"]["summary"] == {"owned": 4}  # every card linked to the collection
+
+    markers = _call_tool(public, tokens["access_token"], "deck_collection_status", {"deck": "Jace", "statuses": ["none"]})
+    assert markers["known"] is True and markers["summary"] == {"owned": 4} and markers["cards"] == {}
+    overview = _call_tool(public, tokens["access_token"], "deck_collection_status", {})
+    assert overview["decks"][0]["summary"] == {"owned": 4}
 
     # Codes are single use.
     replay = public.post("/token", data={

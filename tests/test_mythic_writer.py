@@ -259,7 +259,9 @@ async def test_ops_take_from_other_decks_only_when_asked(db, svc, fetcher):
         asked = drafts.save(conn, name="Gobelins bis", commander="Jace, Test", decklist=lines)
 
     preview = await ops.preview_draft(plain["id"])
-    assert preview["from_other_decks"]["moves"] == [{"name": "Goblin Guide", "quantity": 1, "from_deck": "Jace"}]
+    # The only Jace, Test is the one the Jace deck took from the collection: it could move too.
+    assert preview["from_other_decks"]["moves"] == [{"name": "Jace, Test", "quantity": 1, "from_deck": "Jace"},
+                                                    {"name": "Goblin Guide", "quantity": 1, "from_deck": "Jace"}]
     assert preview["take_from_decks"] is False and "1 Goblin Guide" in preview["shopping"]["cards"]
     assert "1 Goblin Guide" not in (await ops.preview_draft(asked["id"], take_from_decks=True))["shopping"]["cards"]
 
@@ -269,8 +271,9 @@ async def test_ops_take_from_other_decks_only_when_asked(db, svc, fetcher):
     result = await ops.push_draft(asked["id"], take_from_decks=True)
     url, moves, mode = fake.taken[0]
     assert url == result["url"] and mode == "unlink"
-    assert moves[0]["from_deck"] == "Jace" and moves[0]["names"][0] == "Goblin Guide"
-    assert result["from_other_decks"]["taken"] == [{"name": "Goblin Guide", "from_deck": "Jace"}]
+    assert moves[1]["from_deck"] == "Jace" and moves[1]["names"][0] == "Goblin Guide"
+    assert result["from_other_decks"]["taken"] == [{"name": "Jace, Test", "from_deck": "Jace"},
+                                                   {"name": "Goblin Guide", "from_deck": "Jace"}]
     assert ops.journal()[0]["action"] == "take_from_decks" and ops.journal()[0]["status"] == "ok"
 
     # An existing deck: only cards not linked yet are candidates, and here no other deck holds them.

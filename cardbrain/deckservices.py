@@ -368,8 +368,8 @@ class DeckServices:
             with self.db.tx() as conn:
                 lowered = [n.lower() for n in names]
                 owned = {r[0] for r in conn.execute(
-                    f"SELECT DISTINCT lower(name) FROM cards WHERE lower(name) IN ({', '.join('?' * len(lowered))})",
-                    lowered)}
+                    "SELECT DISTINCT lower(c.name) FROM cards c JOIN entries e ON e.scryfall_id = c.scryfall_id "
+                    f"WHERE e.copies_here > 0 AND lower(c.name) IN ({', '.join('?' * len(lowered))})", lowered)}
             results.append({
                 "commander": cmd["name"], "name_fr": cmd.get("name_fr"),
                 "color_identity": cmd.get("color_identity"), "edhrec_rank": cmd.get("edhrec_rank"),

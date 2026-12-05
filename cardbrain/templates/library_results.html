@@ -8,7 +8,7 @@
       {{ thumb(c.image_url, c.color_identity, c.name_fr or c.name) }}
       <span class="minw0">
         <span class="name">{{ c.name_fr or c.name }}</span>
-        <span class="sub">{% if c.quantity > 1 %}×{{ c.quantity }} · {% endif %}{{ c.type_line_fr or c.type_line }}</span>
+        <span class="sub">{% if not c.quantity %}<span class="down">non possédée</span> · {% elif c.quantity > 1 %}×{{ c.quantity }} · {% endif %}{{ c.type_line_fr or c.type_line }}</span>
       </span>
       <span class="right">{{ c.mana_cost|mana }}</span>
     </summary>

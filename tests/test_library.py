@@ -40,8 +40,9 @@ async def test_search_aggregates_across_sources(db, sync):
         res = library.search_library(conn, name="Iteration")
     assert res["total"] == 1
     card = res["cards"][0]
-    assert card["quantity"] == 2  # one in the binder, one in the deck's maybeboard
-    assert {loc["board"] for loc in card["locations"]} == {"binder", "maybeboard"}
+    assert card["quantity"] == 1  # the binder copy; the deck's maybeboard slot is not linked: planned, not owned
+    assert card["planned_in"] == [{"deck": "Jace", "board": "maybeboard", "quantity": 1}]
+    assert {loc["board"] for loc in card["locations"]} == {"binder"}
 
 
 async def test_search_full_text_french_and_filters(db, sync):

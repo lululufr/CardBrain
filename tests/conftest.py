@@ -32,6 +32,13 @@ def card(name: str, *, printed: str | None = None, sid: str, oid: str, type_line
     }
 
 
+def linked(raw: dict[str, Any], box: str = "Boîte des decks", first_holding: int = 5000) -> dict[str, Any]:
+    """A deck card Mythic links to the user's collection (one holding per copy), as a connected read returns it.
+    The box is not synced here, so the copies count in the deck."""
+    homes = [{"id": 7000001, "name": box, "holding_id": first_holding + i} for i in range(raw["quantity"])]
+    return {**raw, "collection": {"in": True, "from": homes[0], "homes": homes}}
+
+
 SOL_RING = dict(sid="s-solring", oid="o-solring", type_line="Artifact", mana="{1}", cmc=1,
                 text="{T}: Add {C}{C}.")
 JACE = dict(sid="s-jace", oid="o-jace", type_line="Legendary Creature — Human Wizard", mana="{U}{B}{R}{W}",
@@ -53,9 +60,10 @@ def deck_payload() -> dict[str, Any]:
         },
         "lists": {
             "main": {"id": 1, "count": 4, "grouped_cards": [
-                {"type": "Commander", "cards": [card("Jace, Test", **JACE)]},
-                {"type": "Artifact", "cards": [card("Sol Ring", **SOL_RING)]},
-                {"type": "Land", "cards": [card("Island", printed="Île", qty=2, **ISLAND)]},
+                # Taken from the user's collection in Mythic (owned); the maybeboard card is only planned.
+                {"type": "Commander", "cards": [linked(card("Jace, Test", **JACE), first_holding=5000)]},
+                {"type": "Artifact", "cards": [linked(card("Sol Ring", **SOL_RING), first_holding=5010)]},
+                {"type": "Land", "cards": [linked(card("Island", printed="Île", qty=2, **ISLAND), first_holding=5020)]},
             ]},
             "sideboard": {"id": 2, "count": 0, "grouped_cards": []},
             "maybeboard": {"id": 3, "count": 1, "grouped_cards": [

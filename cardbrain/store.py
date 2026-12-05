@@ -40,6 +40,39 @@ def delete_source(conn: sqlite3.Connection, source_id: int) -> None:
     conn.execute("DELETE FROM sources WHERE id = ?", (source_id,))
     # Drop printings no longer referenced by any source.
     conn.execute("DELETE FROM cards WHERE scryfall_id NOT IN (SELECT DISTINCT scryfall_id FROM entries)")
+    recompute_ownership(conn)
+
+
+def recompute_ownership(conn: sqlite3.Connection) -> None:
+    """Mythic Tools is the source of truth for what the user owns: fill entries.copies_here, the copies of the
+    user's collection physically at that place.
+
+    - A deck card is owned only when Mythic links it to a collection copy (its marker is "owned"): copies_here =
+      linked copies. An unlinked deck card is only planned (proxy, free in a binder, in another deck, to buy).
+    - A box/binder lists every copy the user owns, those used by a deck included (unless the user hides them):
+      copies_here = its copies that no deck has taken. A copy taken by a deck is counted once, in the deck.
+    """
+    rows = conn.execute(
+        "SELECT e.id, s.kind, e.quantity, e.holdings, e.linked, COALESCE(e.linked_qty, 0) AS linked_qty "
+        "FROM entries e JOIN sources s ON s.id = e.source_id").fetchall()
+    holder: dict[int, int] = {}  # collection copy (Mythic holding id) -> binder entry listing it
+    for r in rows:
+        if r["kind"] == "list":
+            for holding in json.loads(r["holdings"]) if r["holdings"] else []:
+                holder.setdefault(holding, r["id"])
+    taken: dict[int, int] = {}  # binder entry -> copies some deck has taken
+    updates = []
+    for r in rows:
+        if r["kind"] == "deck":
+            linked = json.loads(r["linked"]) if r["linked"] else []
+            for holding in linked[:r["linked_qty"]]:
+                if holding in holder:
+                    taken[holder[holding]] = taken.get(holder[holding], 0) + 1
+            updates.append((r["linked_qty"], r["id"]))
+    for r in rows:
+        if r["kind"] == "list":
+            updates.append((max(0, r["quantity"] - taken.get(r["id"], 0)), r["id"]))
+    conn.executemany("UPDATE entries SET copies_here = ? WHERE id = ?", updates)
 
 
 def _card_row(card: CardData, now: str) -> tuple:
@@ -64,11 +97,12 @@ def save_snapshot(conn: sqlite3.Connection, source_id: int, snap: Snapshot) -> N
     conn.execute("DELETE FROM entries WHERE source_id = ?", (source_id,))
     conn.executemany(
         "INSERT INTO entries (source_id, board, scryfall_id, quantity, finish, condition, lang, remote_entry_id, "
-        "holdings, linked, linked_qty, linked_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "holdings, linked, linked_qty, linked_from, collection_status, collection_matches) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
             (source_id, e.board, e.card.scryfall_id, e.quantity, e.finish, e.condition, e.lang, e.remote_entry_id,
              json.dumps(e.holdings) if e.holdings else None, json.dumps(e.linked) if e.linked else None,
-             e.linked_qty or 0, e.linked_from)
+             e.linked_qty or 0, e.linked_from, e.status, dumps(e.matches))
             for e in snap.entries
         ],
     )
@@ -97,6 +131,7 @@ def save_snapshot(conn: sqlite3.Connection, source_id: int, snap: Snapshot) -> N
     _snapshot(conn, source_id, snap, now)
     # Printings that left every source.
     conn.execute("DELETE FROM cards WHERE scryfall_id NOT IN (SELECT DISTINCT scryfall_id FROM entries)")
+    recompute_ownership(conn)
 
 
 def _snapshot(conn: sqlite3.Connection, source_id: int, snap: Snapshot, now: str) -> None:

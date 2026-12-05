@@ -70,7 +70,8 @@ NUMERIC = {
     "edhrec": "o.edhrec_rank", "edhrecrank": "o.edhrec_rank",
     "eur": "COALESCE(c.price_eur, o.price_eur)", "price": "COALESCE(c.price_eur, o.price_eur)",
     "usd": "COALESCE(c.price_usd, o.price_usd)",
-    "qty": "(SELECT SUM(e3.quantity) FROM entries e3 JOIN cards c3 ON c3.scryfall_id = e3.scryfall_id "
+    # Copies owned as Mythic counts them (store.recompute_ownership), all printings of the card.
+    "qty": "(SELECT COALESCE(SUM(e3.copies_here), 0) FROM entries e3 JOIN cards c3 ON c3.scryfall_id = e3.scryfall_id "
            "WHERE COALESCE(c3.oracle_id, c3.name) = COALESCE(c.oracle_id, c.name))",
 }
 NUMERIC["owned"] = NUMERIC["copies"] = NUMERIC["qty"]
@@ -95,6 +96,7 @@ class Compiled:
     params: list[Any] = field(default_factory=list)
     order: str | None = None
     descending: bool | None = None
+    scoped: bool = False  # filters on a deck/board (deck:, board:, in:deck): its planned cards are listed too
 
 
 # --- tokenizer --------------------------------------------------------------------------------
@@ -176,6 +178,7 @@ class _Parser:
         self.params: list[Any] = []
         self.order: str | None = None
         self.descending: bool | None = None
+        self.scoped = False
 
     def peek(self) -> Any:
         return self.tokens[self.pos] if self.pos < len(self.tokens) else None
@@ -295,17 +298,20 @@ class _Parser:
         if key in ("lang", "language"):
             return f"lower(c.lang) = lower({self.p(value)})"
         if key in ("deck", "source", "src"):
+            self.scoped = True
             return ("EXISTS (SELECT 1 FROM entries e2 JOIN sources s2 ON s2.id = e2.source_id "
                     f"WHERE e2.scryfall_id = c.scryfall_id AND s2.name LIKE {self.p('%' + value + '%')})")
         if key == "board":
+            self.scoped = True
             return ("EXISTS (SELECT 1 FROM entries e2 WHERE e2.scryfall_id = c.scryfall_id "
                     f"AND e2.board = {self.p(value.lower())})")
         if key == "in":
             kind = {"deck": "deck", "decks": "deck", "binder": "list", "list": "list", "lists": "list"}.get(value.lower())
             if not kind:
                 raise QueryError("in: attend deck ou binder")
+            # Where owned copies are, per Mythic: free in a box/binder, or taken from the collection by a deck.
             return ("EXISTS (SELECT 1 FROM entries e2 JOIN sources s2 ON s2.id = e2.source_id "
-                    f"WHERE e2.scryfall_id = c.scryfall_id AND s2.kind = '{kind}')")
+                    f"WHERE e2.scryfall_id = c.scryfall_id AND s2.kind = '{kind}' AND e2.copies_here > 0)")
         raise QueryError(f"Critère inconnu : {key}:. Critères disponibles : {KEYS_HELP}")
 
     def numeric(self, col: str, op: str, value: str) -> str:
@@ -423,4 +429,5 @@ def compile_query(text: str) -> Compiled:
     tokens = tokenize(text or "")
     parser = _Parser(tokens)
     where = parser.parse() if tokens else "1"
-    return Compiled(where=where, params=parser.params, order=parser.order, descending=parser.descending)
+    return Compiled(where=where, params=parser.params, order=parser.order, descending=parser.descending,
+                    scoped=parser.scoped)

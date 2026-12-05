@@ -54,7 +54,7 @@ def wishlist_add(conn: sqlite3.Connection, card: dict[str, Any], target_eur: flo
 def wishlist(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute("""
         SELECT w.*, o.name_fr, o.price_eur, COALESCE(o.image_fr, o.image_url) AS image_url, o.mana_cost, o.color_identity,
-               (SELECT SUM(e.quantity) FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id
+               (SELECT SUM(e.copies_here) FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id
                 WHERE c.oracle_id = w.oracle_id) AS owned
         FROM wishlist w LEFT JOIN oracle_cards o ON o.oracle_id = w.oracle_id ORDER BY w.created_at DESC
     """).fetchall()

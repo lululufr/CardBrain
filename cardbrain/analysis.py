@@ -400,9 +400,9 @@ class DeckAnalyzer:
             for i in range(0, len(names), 400):
                 batch = names[i:i + 400]
                 for r in conn.execute(
-                    f"SELECT lower(c.name) AS n, SUM(e.quantity) AS q FROM cards c JOIN entries e "
+                    f"SELECT lower(c.name) AS n, SUM(e.copies_here) AS q FROM cards c JOIN entries e "
                     f"ON e.scryfall_id = c.scryfall_id WHERE lower(c.name) IN ({', '.join('?' * len(batch))}) "
-                    "GROUP BY lower(c.name)", [n.lower() for n in batch],
+                    "AND e.copies_here > 0 GROUP BY lower(c.name)", [n.lower() for n in batch],
                 ):
                     out[r["n"]] = r["q"]
         return out

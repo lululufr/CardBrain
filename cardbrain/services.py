@@ -8,7 +8,7 @@ import httpx
 
 import asyncio
 
-from . import alerts
+from . import alerts, store
 from .alerts import Push
 from .analysis import DeckAnalyzer
 from .config import Settings
@@ -48,6 +48,8 @@ class Services:
 def build_services(settings: Settings, db: Database, fetcher: Fetcher,
                    transport: httpx.AsyncBaseTransport | None = None, throttle: bool = True) -> Services:
     http = HttpClient(db, transport=transport, throttle=throttle)
+    with db.tx() as conn:  # who owns what follows Mythic's collection links, also for data synced before that rule
+        store.recompute_ownership(conn)
     scryfall = Scryfall(http)
     spellbook = Spellbook(http)
     enricher = Enricher(db, scryfall, data_dir=settings.data_dir)

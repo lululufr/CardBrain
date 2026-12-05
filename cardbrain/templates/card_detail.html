@@ -18,7 +18,8 @@
       {% if c.power is defined and c.power is not none %}<dt>F/E</dt><dd>{{ c.power }}/{{ c.toughness }}</dd>{% endif %}
       {% if c.price_eur %}<dt>Prix</dt><dd>{{ c.price_eur|eur }}</dd>{% endif %}
       {% if c.edhrec_rank %}<dt>EDHREC</dt><dd>n° {{ c.edhrec_rank }}</dd>{% endif %}
-      <dt>Où</dt><dd>{% for l in c.locations %}{{ l.quantity }}× {{ l.source }}{% if l.board and l.board != "binder" %} <span class="muted">({{ fr.board.get(l.board, l.board)|lower }})</span>{% endif %}{% if not loop.last %}<br>{% endif %}{% else %}<span class="down">pas dans ta collection</span>{% endfor %}</dd>
+      <dt>Où</dt><dd>{% for l in c.locations %}{{ l.quantity }}× {{ l.source }}{% if l.board and l.board != "binder" %} <span class="muted">({{ fr.board.get(l.board, l.board)|lower }})</span>{% endif %}{% if not loop.last %}<br>{% endif %}{% else %}<span class="down">pas dans ta collection</span>{% endfor %}
+        {% for p in c.planned_in or [] %}<br><span class="muted">{{ p.quantity }}× prévue dans {{ p.deck }}, non reliée à ta collection{% if p.collection %} ({{ fr.marker.get(p.collection, p.collection)|lower }}){% endif %}</span>{% endfor %}</dd>
     </dl>
     {% if c.tags or c.game_changer %}
     <div class="tags">

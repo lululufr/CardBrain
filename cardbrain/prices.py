@@ -46,7 +46,7 @@ def _owned_prices(conn: sqlite3.Connection, day: str) -> list[sqlite3.Row]:
     return conn.execute(f"""
         SELECT c.scryfall_id, c.oracle_id, c.color_identity, c.name, COALESCE(o.name_fr, CASE WHEN c.lang = 'fr' THEN c.printed_name END) AS name_fr,
                c.set_code, c.collector_number, COALESCE(o.image_fr, c.image_url, o.image_url) AS image_url, e.finish,
-               SUM(e.quantity) AS quantity, {UNIT_PRICE_SQL} AS price,
+               SUM(e.copies_here) AS quantity, {UNIT_PRICE_SQL} AS price,
                GROUP_CONCAT(DISTINCT COALESCE(s.name, s.url)) AS sources,
                MAX(s.kind = 'deck') AS in_deck, MAX(s.kind = 'list') AS in_binder
         FROM entries e
@@ -54,6 +54,7 @@ def _owned_prices(conn: sqlite3.Connection, day: str) -> list[sqlite3.Row]:
         JOIN sources s ON s.id = e.source_id
         LEFT JOIN oracle_cards o ON o.oracle_id = c.oracle_id
         LEFT JOIN price_history ph ON ph.scryfall_id = e.scryfall_id AND ph.day = ?
+        WHERE e.copies_here > 0
         GROUP BY c.scryfall_id, CASE WHEN e.finish IN ('foil', 'etched') THEN 1 ELSE 0 END
     """, (day,)).fetchall()
 
@@ -148,7 +149,8 @@ def card_history(conn: sqlite3.Connection, ref: str) -> dict[str, Any] | None:
         series = [dict(p) for p in conn.execute(
             "SELECT day, eur, eur_foil, usd FROM price_history WHERE scryfall_id = ? ORDER BY day", (r["scryfall_id"],))]
         qty = conn.execute(
-            "SELECT SUM(quantity), GROUP_CONCAT(DISTINCT finish) FROM entries WHERE scryfall_id = ?",
+            "SELECT SUM(copies_here), GROUP_CONCAT(DISTINCT finish) FROM entries WHERE scryfall_id = ? "
+            "AND copies_here > 0",
             (r["scryfall_id"],)).fetchone()
         printings.append({"set": r["set_code"], "number": r["collector_number"], "owned": qty[0],
                           "finishes": qty[1], "history": series})
@@ -192,10 +194,11 @@ def report(conn: sqlite3.Connection, days: int = 7, limit: int = 10) -> dict[str
 def value_by_source(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     latest = _latest_day(conn) or date.today().isoformat()
     rows = conn.execute(f"""
-        SELECT s.id, COALESCE(s.name, s.url) AS name, s.kind, SUM(e.quantity) AS copies,
-               ROUND(SUM(e.quantity * COALESCE({UNIT_PRICE_SQL}, 0)), 2) AS value
+        SELECT s.id, COALESCE(s.name, s.url) AS name, s.kind, SUM(e.copies_here) AS copies,
+               ROUND(SUM(e.copies_here * COALESCE({UNIT_PRICE_SQL}, 0)), 2) AS value
         FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id JOIN sources s ON s.id = e.source_id
         LEFT JOIN price_history ph ON ph.scryfall_id = e.scryfall_id AND ph.day = ?
+        WHERE e.copies_here > 0
         GROUP BY s.id ORDER BY value DESC
     """, (latest,)).fetchall()
     return [dict(r) for r in rows]
@@ -207,7 +210,7 @@ def oracle_history(conn: sqlite3.Connection, oracle_id: str) -> list[dict[str, A
     rows = conn.execute(
         "SELECT DISTINCT c.scryfall_id, c.set_code, c.collector_number, "
         "MAX(e.finish IN ('foil', 'etched')) AS foil FROM cards c JOIN entries e ON e.scryfall_id = c.scryfall_id "
-        "WHERE c.oracle_id = ? GROUP BY c.scryfall_id", (oracle_id,)).fetchall()
+        "WHERE c.oracle_id = ? AND e.copies_here > 0 GROUP BY c.scryfall_id", (oracle_id,)).fetchall()
     for r in rows:
         col = "COALESCE(eur_foil, eur)" if r["foil"] else "COALESCE(eur, eur_foil)"
         series = [{"day": p[0], "value": p[1]} for p in conn.execute(

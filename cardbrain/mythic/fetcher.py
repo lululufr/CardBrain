@@ -46,6 +46,12 @@ def _with_query(url: str, **overrides: Any) -> str:
     return urlunsplit(parts._replace(query=urlencode(query)))
 
 
+def _without(url: str, *names: str) -> str:
+    parts = urlsplit(url)
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k not in names]
+    return urlunsplit(parts._replace(query=urlencode(query)))
+
+
 def _api_kind(url: str) -> str | None:
     parts = urlsplit(url)
     if parts.hostname != API_HOST:
@@ -103,7 +109,9 @@ class MythicFetcher:
             if kind == "list":
                 url = _with_query(url, page=1, limit=LIST_PAGE_SIZE, ignore_basic_lands="false")
             elif kind == "deck":
-                url = _with_query(url, ignore_basic_lands="false")
+                # Collection markers (owned, free in a binder, in another deck…) are only sent without
+                # ignore_collection, which a display setting of the app can turn on.
+                url = _without(_with_query(url, ignore_basic_lands="false"), "ignore_collection")
             await route.continue_(url=url)
 
         async def on_response(response: Response) -> None:

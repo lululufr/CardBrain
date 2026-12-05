@@ -13,6 +13,15 @@ from .query import RARITY_SQL, SORTS, QueryError, compile_query
 COLORS = "WUBRG"
 TYPE_ORDER = ("Creature", "Planeswalker", "Battle", "Instant", "Sorcery", "Artifact", "Enchantment", "Land")
 BOARD_ORDER = ("commander", "main", "sideboard", "maybeboard", "binder")
+# Mythic's collection markers on deck cards (cardbrain.mythic.parser.collection_status), explained in French.
+STATUS_LABELS = {
+    "owned": "possédée : reliée à un exemplaire de ta collection (from = boîte/classeur d'origine)",
+    "proxy": "proxy (marquée comme telle dans Mythic)",
+    "exact_match": "pas encore prise dans ta collection, mais un exemplaire de la même impression y est libre",
+    "alt_version": "pas encore prise dans ta collection, mais une autre impression y est libre",
+    "in_deck_only": "tes exemplaires sont tous dans d'autres decks",
+    "none": "non possédée : à acheter",
+}
 _DECKLIST_LINE = re.compile(r"^\s*(?:(?P<qty>\d+)\s*x?\s+)?(?P<name>.+?)(?:\s+\([A-Za-z0-9]{2,6}\).*)?\s*$")
 
 
@@ -41,13 +50,16 @@ def _fts_query(text: str) -> str | None:
 
 
 def _locations(conn: sqlite3.Connection, scryfall_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+    """Where the user's copies of these printings are, as Mythic Tools knows them (store.recompute_ownership):
+    free copies in boxes/binders, and copies a deck took from the collection (`from` = their box/binder).
+    A deck card not linked to the collection is not owned: see _planned."""
     if not scryfall_ids:
         return {}
     rows = conn.execute(
-        f"""SELECT e.scryfall_id, e.board, e.finish, SUM(e.quantity) AS qty, s.id AS source_id,
-                   COALESCE(s.name, s.url) AS source_name, s.kind
+        f"""SELECT e.scryfall_id, e.board, e.finish, SUM(e.copies_here) AS qty, s.id AS source_id,
+                   COALESCE(s.name, s.url) AS source_name, s.kind, MAX(e.linked_from) AS origin
             FROM entries e JOIN sources s ON s.id = e.source_id
-            WHERE e.scryfall_id IN ({', '.join('?' * len(scryfall_ids))})
+            WHERE e.scryfall_id IN ({', '.join('?' * len(scryfall_ids))}) AND e.copies_here > 0
             GROUP BY e.scryfall_id, s.id, e.board, e.finish""",
         scryfall_ids,
     ).fetchall()
@@ -56,8 +68,29 @@ def _locations(conn: sqlite3.Connection, scryfall_ids: list[str]) -> dict[str, l
         out.setdefault(r["scryfall_id"], []).append(
             _compact({"source_id": r["source_id"], "source": r["source_name"], "kind": r["kind"],
                       "board": r["board"], "quantity": r["qty"],
-                      "finish": r["finish"] if r["finish"] not in (None, "nonfoil") else None})
+                      "finish": r["finish"] if r["finish"] not in (None, "nonfoil") else None,
+                      "from": r["origin"] if r["kind"] == "deck" else None})
         )
+    return out
+
+
+def _planned(conn: sqlite3.Connection, scryfall_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+    """Deck slots of these printings that Mythic does not link to the collection: planned, not owned, with the
+    Mythic marker saying why (proxy, free in a binder, in another deck, to buy)."""
+    if not scryfall_ids:
+        return {}
+    rows = conn.execute(
+        f"""SELECT e.scryfall_id, e.board, COALESCE(s.name, s.url) AS deck, MAX(e.collection_status) AS status,
+                   SUM(e.quantity - MIN(e.quantity, COALESCE(e.copies_here, 0))) AS qty
+            FROM entries e JOIN sources s ON s.id = e.source_id
+            WHERE s.kind = 'deck' AND e.scryfall_id IN ({', '.join('?' * len(scryfall_ids))})
+            GROUP BY e.scryfall_id, s.id, e.board HAVING qty > 0""",
+        scryfall_ids,
+    ).fetchall()
+    out: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        out.setdefault(r["scryfall_id"], []).append(
+            _compact({"deck": r["deck"], "board": r["board"], "quantity": r["qty"], "collection": r["status"]}))
     return out
 
 
@@ -77,6 +110,7 @@ def search_library(
     source_id: int | None = None,
     exclude_decks: bool = False,
     oracle_id: str | None = None,
+    owned_only: bool | None = None,
     sort: str | None = None,
     verbose: bool = True,
     images: bool = False,
@@ -130,9 +164,12 @@ def search_library(
     if source_id is not None:
         entry_filter.append("e.source_id = ?")
         params.append(source_id)
-    if exclude_decks:
-        entry_filter.append("s.kind = 'list'")
+    if exclude_decks:  # free copies only: in a box/binder and not taken by a deck
+        entry_filter.append("s.kind = 'list' AND e.copies_here > 0")
     entry_sql = (" AND " + " AND ".join(entry_filter)) if entry_filter else ""
+    # Owned = what Mythic counts in the collection. A search scoped to a deck also lists its planned cards.
+    if owned_only is None:
+        owned_only = not (source_id is not None or (compiled and compiled.scoped))
 
     sort_key = (sort or (compiled.order if compiled else None) or "name").lower()
     if sort_key not in SORTS:
@@ -143,6 +180,10 @@ def search_library(
                           for part in SORTS[sort_key].split(", "))
 
     sql = f"""
+        WITH owned AS (
+            SELECT COALESCE(c2.oracle_id, c2.name) AS k, SUM(COALESCE(e2.copies_here, 0)) AS n
+            FROM entries e2 JOIN cards c2 ON c2.scryfall_id = e2.scryfall_id GROUP BY k
+        )
         SELECT * FROM (
             SELECT COALESCE(c.oracle_id, c.name) AS key, MIN(c.name) AS name, MAX(c.printed_name) AS printed_name,
                    MAX(COALESCE(c.mana_cost, o.mana_cost)) AS mana_cost, MAX(COALESCE(c.cmc, o.cmc)) AS cmc,
@@ -156,7 +197,7 @@ def search_library(
                    MAX({RARITY_SQL}) AS rarity_num,
                    MAX({_num_expr('COALESCE(c.power, o.power)')}) AS power_num,
                    MAX({_num_expr('COALESCE(c.toughness, o.toughness)')}) AS toughness_num,
-                   SUM(e.quantity) AS quantity, MAX(c.oracle_id) AS oracle_id,
+                   COALESCE(MAX(ow.n), 0) AS quantity, MAX(c.oracle_id) AS oracle_id,
                    MAX(COALESCE(o.image_fr, c.image_url, o.image_url)) AS image_url,
                    MAX(COALESCE(o.name_fr, CASE WHEN c.lang = 'fr' THEN c.printed_name END)) AS name_fr,
                    MAX(COALESCE(o.type_line_fr, CASE WHEN c.lang = 'fr' THEN c.printed_type_line END)) AS type_line_fr,
@@ -166,9 +207,10 @@ def search_library(
             LEFT JOIN oracle_cards o ON o.oracle_id = c.oracle_id
             JOIN entries e ON e.scryfall_id = c.scryfall_id
             JOIN sources s ON s.id = e.source_id
+            LEFT JOIN owned ow ON ow.k = COALESCE(c.oracle_id, c.name)
             WHERE {' AND '.join(where) if where else '1'}{entry_sql}
             GROUP BY key
-        )
+        ){" WHERE quantity > 0" if owned_only else ""}
         ORDER BY {order_sql}, name COLLATE NOCASE
     """
     rows = conn.execute(sql, params).fetchall()
@@ -176,10 +218,12 @@ def search_library(
     page = rows[offset: offset + max(1, min(limit, 500))]
     printings = [p for r in page for p in r["printings"].split(",")]
     locs = _locations(conn, printings)
+    planned = _planned(conn, printings)
     tags = _tags_for(conn, [r["oracle_id"] for r in page if r["oracle_id"]])
     cards = []
     for r in page:
         locations = [loc for p in r["printings"].split(",") for loc in locs.get(p, [])]
+        planned_in = [x for p in r["printings"].split(",") for x in planned.get(p, [])]
         if not verbose:
             cards.append(_compact({"name": r["name"], "mana_cost": r["mana_cost"], "type_line": r["type_line"],
                                    "quantity": r["quantity"],
@@ -201,6 +245,7 @@ def search_library(
             "game_changer": bool(r["game_changer"]) or None,
             "quantity": r["quantity"],
             "locations": locations,
+            "planned_in": planned_in,
             "image_url": r["image_url"] if images else None,
             "type_line_fr": r["type_line_fr"] if images else None,
             "oracle_id": r["oracle_id"] if images else None,
@@ -254,6 +299,7 @@ def get_card(conn: sqlite3.Connection, ref: str) -> dict[str, Any] | None:
         return {"ambiguous": True, "matches": sorted(names)[:20]}
     first = rows[0]
     locs = _locations(conn, [r["scryfall_id"] for r in rows])
+    planned = _planned(conn, [r["scryfall_id"] for r in rows])
     return _compact({
         "name": first["name"],
         "printed_name": first["printed_name"],
@@ -283,12 +329,13 @@ def get_card(conn: sqlite3.Connection, ref: str) -> dict[str, Any] | None:
             for r in rows
         ],
         "total_quantity": sum(loc["quantity"] for r in rows for loc in locs.get(r["scryfall_id"], [])),
+        "planned_in": [x for r in rows for x in planned.get(r["scryfall_id"], [])],
     })
 
 
 def card_detail(conn: sqlite3.Connection, oracle_id: str) -> dict[str, Any] | None:
     """One card for the admin card sheet: owned copies (same shape as a search result) or Scryfall data only."""
-    owned = search_library(conn, oracle_id=oracle_id, images=True, limit=1)["cards"]
+    owned = search_library(conn, oracle_id=oracle_id, images=True, limit=1, owned_only=False)["cards"]
     if owned:
         return owned[0]
     o = conn.execute("SELECT * FROM oracle_cards WHERE oracle_id = ?", (oracle_id,)).fetchone()
@@ -341,8 +388,8 @@ def get_source_contents(conn: sqlite3.Connection, ref: str | int, images: bool =
         return None
     deck = conn.execute("SELECT * FROM decks WHERE source_id = ?", (src["id"],)).fetchone()
     rows = conn.execute(
-        """SELECT e.board, e.quantity, e.finish, c.name, c.oracle_id, c.mana_cost, c.cmc, c.type_line,
-                  COALESCE(o.name_fr, CASE WHEN c.lang = 'fr' THEN c.printed_name END) AS name_fr,
+        """SELECT e.board, e.quantity, e.finish, e.collection_status, c.name, c.oracle_id, c.mana_cost, c.cmc,
+                  c.type_line, COALESCE(o.name_fr, CASE WHEN c.lang = 'fr' THEN c.printed_name END) AS name_fr,
                   c.color_identity, c.set_code, c.collector_number, c.price_eur,
                   COALESCE(o.image_fr, c.image_url, o.image_url) AS image_url
            FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id
@@ -360,6 +407,7 @@ def get_source_contents(conn: sqlite3.Connection, ref: str | int, images: bool =
             "mana_cost": r["mana_cost"], "type_line": r["type_line"],
             "set": r["set_code"], "number": r["collector_number"],
             "foil": True if r["finish"] in ("foil", "etched") else None,
+            "collection": r["collection_status"],
             "image_url": r["image_url"] if images else None,
             # Admin UI only: card sheet link and colored placeholder when there is no picture.
             "oracle_id": r["oracle_id"] if images else None,
@@ -385,7 +433,22 @@ def get_source_contents(conn: sqlite3.Connection, ref: str | int, images: bool =
             "description": deck["description"],
             "bracket": json.loads(deck["bracket"]) if deck["bracket"] else None,
         })
+        result["collection_status"] = _status_summary(rows)
     return _compact(result)
+
+
+def _status_summary(rows: list[sqlite3.Row]) -> dict[str, Any]:
+    """Copies of the deck (maybeboard aside) per Mythic collection marker."""
+    summary: dict[str, int] = {}
+    for r in rows:
+        if r["board"] != "maybeboard":
+            key = r["collection_status"] or "unknown"
+            summary[key] = summary.get(key, 0) + r["quantity"]
+    if set(summary) == {"unknown"}:
+        return {"unknown": "Marqueurs de collection inconnus : la dernière synchro n'a pas été faite avec la "
+                           "session Mythic (mythic_status), relance trigger_sync une fois connecté."}
+    return {"summary": summary, "legend": STATUS_LABELS,
+            "detail": "deck_collection_status donne, carte par carte, où sont tes exemplaires."}
 
 
 def _name_for_oracle(conn: sqlite3.Connection, oracle_id: str | None) -> str | None:
@@ -430,18 +493,19 @@ def check_cards(conn: sqlite3.Connection, lines: list[str]) -> dict[str, Any]:
 
 def library_stats(conn: sqlite3.Connection) -> dict[str, Any]:
     totals = conn.execute(
-        "SELECT COUNT(DISTINCT COALESCE(c.oracle_id, c.name)) AS unique_cards, SUM(e.quantity) AS copies, "
-        "ROUND(SUM(COALESCE(c.price_eur, 0) * e.quantity), 2) AS value_eur "
-        "FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id"
+        "SELECT COUNT(DISTINCT COALESCE(c.oracle_id, c.name)) AS unique_cards, SUM(e.copies_here) AS copies, "
+        "ROUND(SUM(COALESCE(c.price_eur, 0) * e.copies_here), 2) AS value_eur "
+        "FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id WHERE e.copies_here > 0"
     ).fetchone()
     by_identity = conn.execute(
-        "SELECT CASE WHEN c.color_identity = '' THEN 'C' ELSE c.color_identity END AS ci, SUM(e.quantity) AS n "
-        "FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id GROUP BY ci ORDER BY n DESC"
+        "SELECT CASE WHEN c.color_identity = '' THEN 'C' ELSE c.color_identity END AS ci, SUM(e.copies_here) AS n "
+        "FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id WHERE e.copies_here > 0 "
+        "GROUP BY ci ORDER BY n DESC"
     ).fetchall()
     type_counts: dict[str, int] = {}
     for r in conn.execute(
-        "SELECT c.type_line, SUM(e.quantity) AS n FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id "
-        "GROUP BY c.type_line"
+        "SELECT c.type_line, SUM(e.copies_here) AS n FROM entries e JOIN cards c ON c.scryfall_id = e.scryfall_id "
+        "WHERE e.copies_here > 0 GROUP BY c.type_line"
     ):
         cat = type_category(r["type_line"])
         type_counts[cat] = type_counts.get(cat, 0) + r["n"]
@@ -460,8 +524,8 @@ def library_stats(conn: sqlite3.Connection) -> dict[str, Any]:
 def role_counts(conn: sqlite3.Connection) -> dict[str, int]:
     """Owned copies per functional tag (Scryfall Tagger), most common first."""
     rows = conn.execute(
-        "SELECT ct.tag, SUM(e.quantity) AS n FROM card_tags ct "
+        "SELECT ct.tag, SUM(e.copies_here) AS n FROM card_tags ct "
         "JOIN cards c ON c.oracle_id = ct.oracle_id JOIN entries e ON e.scryfall_id = c.scryfall_id "
-        "GROUP BY ct.tag ORDER BY n DESC"
+        "WHERE e.copies_here > 0 GROUP BY ct.tag ORDER BY n DESC"
     ).fetchall()
     return {r["tag"]: r["n"] for r in rows}

@@ -74,6 +74,10 @@ class Entry:
     linked: list[int] = field(default_factory=list)
     linked_qty: int = 0
     linked_from: str | None = None
+    # Mythic's marker on a deck card (see collection_status), None when unknown (anonymous read, binder entry),
+    # and where the user's other copies are (free in binders, or in other decks).
+    status: str | None = None
+    matches: dict[str, Any] | None = None
 
 
 @dataclass
@@ -209,13 +213,93 @@ def _links(raw: dict[str, Any], board: str, quantity: int) -> dict[str, Any]:
             "linked_from": _str(origin.get("name")) or next((_str(h.get("name")) for h in homes), None)}
 
 
+# Mythic's collection markers on deck cards, in the order the app checks them (deck page, hover preview).
+STATUSES = ("owned", "proxy", "exact_match", "alt_version", "in_deck_only", "none")
+
+
+def collection_status(raw: dict[str, Any]) -> str | None:
+    """The marker Mythic shows on a deck card (its own rule, read from the app 2026-12-05):
+    linked to a collection copy → owned (proxy when marked so); else a free copy of this exact printing in a
+    box/binder → exact_match; else a free copy of another printing → alt_version; else a copy sits in another
+    deck → in_deck_only; else none. None when the payload carries no collection data (anonymous read)."""
+    coll = raw.get("collection")
+    if not isinstance(coll, dict):
+        return None
+    if coll.get("in") is True:
+        return "proxy" if raw.get("proxy") is True else "owned"
+    matches = coll.get("matches")
+    if not isinstance(matches, dict):
+        return None  # Mythic says "none" here, but without matches we cannot tell owned-elsewhere from missing
+    if matches.get("exact"):
+        return "exact_match"
+    if matches.get("all"):
+        return "alt_version"
+    if matches.get("has_in_deck") is True:
+        return "in_deck_only"
+    return "none"
+
+
+def _copy_key(item: dict[str, Any]) -> Any:
+    card = item.get("card") if isinstance(item.get("card"), dict) else {}
+    return card.get("list_card_id") or card.get("cardid") or id(item)
+
+
+def _printing(item: dict[str, Any]) -> str | None:
+    card = item.get("card") if isinstance(item.get("card"), dict) else {}
+    if not card.get("set_code"):
+        return None
+    label = f"{str(card['set_code']).upper()} {card.get('collector_number') or ''}".strip()
+    return label + (" foil" if card.get("finish") in ("foil", "etched") else "")
+
+
+def _group(items: list[dict[str, Any]], key: str, label: str, printings: bool = False) -> list[dict[str, Any]]:
+    groups: dict[str, dict[str, Any]] = {}
+    seen: set[Any] = set()
+    for item in items:
+        holder = item.get(key) if isinstance(item.get(key), dict) else {}
+        name = _str(holder.get("name"))
+        copy = _copy_key(item)
+        if not name or (name, copy) in seen:
+            continue
+        seen.add((name, copy))
+        g = groups.setdefault(name, {label: name, "copies": 0})
+        g["copies"] += 1
+        if printings and (p := _printing(item)):
+            g.setdefault("printings", [])
+            if p not in g["printings"] and len(g["printings"]) < 4:
+                g["printings"].append(p)
+    return list(groups.values())
+
+
+def collection_matches(raw: dict[str, Any]) -> dict[str, Any] | None:
+    """Where the user's copies of an unlinked deck card are: free in boxes/binders with this exact printing,
+    with another printing, or in other decks. Grouped by container, copies counted once."""
+    coll = raw.get("collection")
+    matches = coll.get("matches") if isinstance(coll, dict) else None
+    if not isinstance(matches, dict):
+        return None
+    def items(key: str) -> list[dict[str, Any]]:
+        value = matches.get(key)
+        return [m for m in value if isinstance(m, dict)] if isinstance(value, list) else []
+
+    exact = items("exact")
+    exact_keys = {_copy_key(m) for m in exact}
+    alt = [m for m in items("all") if _copy_key(m) not in exact_keys]
+    out = {"exact": _group(exact, "list", "list"), "alt": _group(alt, "list", "list", printings=True),
+           "decks": _group(items("in_deck"), "deck", "deck")}
+    return {k: v for k, v in out.items() if v} or None
+
+
 def _entry(raw: dict[str, Any], board: str) -> Entry:
     quantity = raw.get("quantity")
     try:
         quantity = max(int(quantity), 0)
     except (TypeError, ValueError):
         quantity = 1
+    status = collection_status(raw) if board != "binder" else None
     return Entry(**_links(raw, board, quantity),
+        status=status,
+        matches=collection_matches(raw) if status not in (None, "owned", "proxy") else None,
         card=parse_card(raw),
         board=board,
         quantity=quantity,

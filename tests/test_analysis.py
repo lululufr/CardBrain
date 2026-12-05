@@ -139,7 +139,7 @@ def test_tools_edhrec(mcp):
     res = mcp("edhrec_commander", {"commander": "Jace, Test"})
     assert res["themes"][0]["slug"] == "spellslinger"
     high = res["lists"][0]["cards"]
-    assert high[0] == {"name": "Expressive Iteration", "synergy": 0.5, "inclusion": 0.5, "num_decks": 500, "owned": 2}
+    assert high[0] == {"name": "Expressive Iteration", "synergy": 0.5, "inclusion": 0.5, "num_decks": 500, "owned": 1}
     assert mcp("edhrec_commander", {"commander": "Jace, Test", "owned_only": True})["lists"][0]["cards"][0]["owned"]
     avg = mcp("edhrec_average_deck", {"commander": "Jace, Test"})
     assert avg["owned_summary"] == {"owned": 3, "total": 32, "missing": 29}

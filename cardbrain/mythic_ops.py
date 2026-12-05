@@ -35,6 +35,13 @@ class MythicOps:
             rows = conn.execute("SELECT * FROM mythic_writes ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return [{**dict(r), "details": json.loads(r["details"]) if r["details"] else None} for r in rows]
 
+    def _resync(self, source_ids: list[int]) -> None:
+        """A write moves physical copies, so the collection markers of every deck may change (a free binder copy
+        now used, a slot left unowned…): resync everything. If a full sync is already running, at least the
+        decks touched are synced after it."""
+        if not self.sync.start_background(None, trigger="mythic") and source_ids:
+            self.sync.start_background(source_ids, trigger="mythic")
+
     def _created_by_cardbrain(self, url: str) -> bool:
         with self.db.tx() as conn:
             return conn.execute("SELECT 1 FROM mythic_writes WHERE action = 'create_deck' AND status IN "
@@ -246,7 +253,7 @@ class MythicOps:
         self._log("take_from_decks", url, status, result)
         touched = self._deck_ids(sorted({m["from_deck"] for m in result["taken"]}))
         if touched:  # the decks that gave a copy now show it as unowned
-            self.sync.start_background(touched, trigger="mythic")
+            self._resync(touched)
         return result
 
     async def preview_take(self, target: str, cards: list[str] | None = None) -> dict[str, Any]:
@@ -254,7 +261,11 @@ class MythicOps:
         if not source_id:
             raise MythicError("Ce deck n'est pas encore synchronisé dans CardBrain : lance trigger_sync, puis réessaie.")
         with self.db.tx() as conn:
+            marked = collection.status_moves(conn, source_id, cards)
             wanted = collection.unlinked_cards(conn, source_id)
+        if marked is not None:  # Mythic's own markers say which cards offer "Take from another deck", and from where
+            return {"action": "take_from_decks", "deck_url": url, "source_id": source_id, **marked,
+                    "effect": self.TAKE_EFFECT, "ready": bool(marked["moves"])}
         if cards:
             keep = {c.strip().casefold() for c in cards if c.strip()}
             wanted = [(n, q) for n, q in wanted if n.casefold() in keep or n.split(" // ")[0].casefold() in keep]
@@ -268,7 +279,7 @@ class MythicOps:
         if not preview["ready"]:
             raise MythicError("Aucune carte de ce deck n'est disponible dans tes autres decks (reliée à la collection).")
         result = await self._take(preview["deck_url"], preview["moves"])
-        self.sync.start_background([preview["source_id"]], trigger="mythic")
+        self._resync([preview["source_id"]])
         return result
 
     async def push_draft(self, draft_id: int, privacy: str = "unlisted", take_from_decks: bool = False) -> dict[str, Any]:
@@ -316,7 +327,7 @@ class MythicOps:
     def _after_write(self, result: dict[str, Any], source_id: int | None = None) -> None:
         source_id = source_id or self._register_source(result["url"])
         if source_id:
-            self.sync.start_background([source_id], trigger="mythic")
+            self._resync([source_id])
             result["synced_in_cardbrain"] = True
         if result.get("error_after_create"):
             result["warning"] = (f"Deck créé dans Mythic Tools ({result['url']}), mais l'étape suivante a échoué "
@@ -438,8 +449,7 @@ class MythicOps:
             self._log("link_collection", url, "error", {"error": str(exc)})
             raise
         self._log("link_collection", url, "ok", result)
-        if source_id:
-            self.sync.start_background([source_id], trigger="mythic")
+        self._resync([source_id] if source_id else [])
         return result
 
     # --- discover the user's decks and binders ---------------------------------------------------
@@ -548,4 +558,6 @@ class MythicOps:
         self._log("delete_deck", url, "ok",
                   {**result, "name": name, "created_by_cardbrain": preview["created_by_cardbrain"]})
         self._forget_deck(url)
+        if result.get("cards_back_in_collection"):  # freed copies change the other decks' markers
+            self._resync([])
         return {**result, "name": name}

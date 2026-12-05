@@ -74,6 +74,10 @@ FR_LABELS = {
     "trigger": {"manual": "manuelle", "schedule": "planifiée", "add": "ajout", "mcp": "Claude", "test": "test",
                 "e2e": "test"},
     "status": {"ok": "réussie", "partial": "partielle", "error": "échec", "running": "en cours"},
+    # Mythic collection markers on deck cards (library.STATUS_LABELS explains them).
+    "marker": {"owned": "Possédées", "proxy": "Proxys", "exact_match": "Libres en classeur",
+               "alt_version": "Autre impression libre", "in_deck_only": "Dans un autre deck", "none": "À acheter",
+               "unknown": "Inconnu"},
 }
 
 

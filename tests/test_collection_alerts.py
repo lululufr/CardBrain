@@ -4,7 +4,7 @@ import lzma
 import pytest
 from starlette.testclient import TestClient
 
-from cardbrain import alerts, collection, mtgjson, store
+from cardbrain import alerts, collection, library, mtgjson, store
 from cardbrain.admin import build_admin_app
 from cardbrain.mythic.links import parse_link
 
@@ -179,11 +179,17 @@ async def test_binder_copy_linked_to_a_deck_counts_once(db, svc, fetcher, seeded
     await svc.sync.run(trigger="test")
     with db.tx() as conn:
         info = collection.availability(conn, ["Goblin Guide"])[0]
-        row = conn.execute("SELECT linked, linked_qty, linked_from FROM entries WHERE linked IS NOT NULL").fetchone()
+        row = conn.execute("SELECT linked, linked_qty, linked_from FROM entries WHERE linked = '[101]'").fetchone()
+        stats = library.library_stats(conn)
+        found = library.search_library(conn, query="Goblin")["cards"][0]
     assert (row["linked"], row["linked_qty"], row["linked_from"]) == ("[101]", 1, "Classeur")
     # 2 copies in the binder, one of them sleeved in the Jace deck: 1 free, 2 owned in total
     assert info["free"] == 1 and info["total"] == 2
-    assert info["in_decks"] == [{"deck": "Jace", "board": "main", "quantity": 1, "linked_to_collection": 1}]
+    assert info["in_decks"] == [{"deck": "Jace", "board": "main", "quantity": 1}]
+    assert found["quantity"] == 2 and sorted((loc["source"], loc["quantity"]) for loc in found["locations"]) == [
+        ("Classeur", 1), ("Jace", 1)]
+    assert next(loc for loc in found["locations"] if loc["source"] == "Jace")["from"] == "Classeur"
+    assert stats["copies"] == 7  # deck 4 linked + binder 3 (the Goblin in Jace counted once), maybeboard planned
     deck = await svc.analyzer.from_text("Commander\n1 Jace, Test\nDeck\n3 Goblin Guide")
     with db.tx() as conn:
         shop = {c["name"]: c for c in collection.shopping_list(conn, deck)["cards"]}
