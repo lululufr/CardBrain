@@ -8,6 +8,8 @@ import secrets
 SCOPE_READ = "cardbrain:read"
 SCOPE_WRITE = "cardbrain:write"
 ALL_SCOPES = [SCOPE_READ, SCOPE_WRITE]
+# Describing the physical storage from the iPhone app (static tokens only, never offered to OAuth clients).
+SCOPE_STORAGE = "cardbrain:storage"
 
 STATIC_TOKEN_PREFIX = "cb_"
 ACCESS_TOKEN_PREFIX = "cba_"

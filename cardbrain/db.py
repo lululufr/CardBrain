@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -317,6 +317,38 @@ CREATE TABLE IF NOT EXISTS value_history (
     copies        INTEGER NOT NULL,
     unique_cards  INTEGER NOT NULL
 );
+
+-- Physical storage (iPhone app, "Rangement"): storage types, containers holding a Mythic list, their rows.
+-- The place of a card is computed from these and Mythic's lists (cardbrain/storage.py), never stored per card.
+CREATE TABLE IF NOT EXISTS storage_types (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL,
+    forme       TEXT NOT NULL,
+    ordre       TEXT NOT NULL,
+    scan        TEXT NOT NULL,
+    builtin     INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS containers (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL,
+    type_id     INTEGER NOT NULL REFERENCES storage_types (id),
+    source_id   INTEGER REFERENCES sources (id) ON DELETE SET NULL,
+    place       TEXT,
+    capacity    INTEGER,
+    position    INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS container_rows (
+    id            INTEGER PRIMARY KEY,
+    container_id  INTEGER NOT NULL REFERENCES containers (id) ON DELETE CASCADE,
+    position      INTEGER NOT NULL,
+    category      TEXT NOT NULL,
+    from_letter   TEXT,
+    label         TEXT
+);
+CREATE INDEX IF NOT EXISTS container_rows_container ON container_rows (container_id, position);
 """
 
 # Columns added after the first release: (table, column, SQL type). Applied with ALTER TABLE.
@@ -342,6 +374,18 @@ MIGRATION_HOOKS = {
     # French images arrived after French names: look every card up again to fetch them.
     ("oracle_cards", "image_fr"): "UPDATE oracle_cards SET fr_checked_at = NULL",
 }
+
+# Storage types offered at first (the user edits them, and adds their own); only into an empty table.
+SEED = """
+INSERT INTO storage_types (name, forme, ordre, scan, builtin, created_at)
+SELECT column1, column2, column3, column4, 1, datetime('now') FROM (VALUES
+    ('Boîte triée', 'boite', 'couleur_nom', 'piles'),
+    ('Classeur trié', 'classeur', 'couleur_nom', 'piles'),
+    ('Classeur libre', 'classeur', 'cases_fixes', 'page'),
+    ('Vrac', 'vrac', 'aucun', 'rafale'),
+    ('Deck box', 'deck', 'deck', 'verif'))
+WHERE NOT EXISTS (SELECT 1 FROM storage_types);
+"""
 
 # What removed features left in existing databases (harmless to run again).
 CLEANUP = """
@@ -412,4 +456,5 @@ class Database:
                     if (table, column) in MIGRATION_HOOKS:
                         conn.execute(MIGRATION_HOOKS[(table, column)])
             conn.executescript(CLEANUP)
+            conn.executescript(SEED)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

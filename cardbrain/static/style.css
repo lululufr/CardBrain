@@ -410,3 +410,5 @@ html:has(.drawer[open]) { overflow: hidden; }
 .chev { width: 18px; height: 18px; color: var(--muted); }
 .setting .dot-inline { margin: 0 0 0 6px; }
 .setting .dot-inline.err { background: var(--down); }
+.qr { display: block; width: 240px; max-width: 100%; height: auto; margin: 6px 0 10px; border-radius: 8px; image-rendering: pixelated; }
+#app-code { white-space: pre-wrap; word-break: break-all; font-size: 12px; }

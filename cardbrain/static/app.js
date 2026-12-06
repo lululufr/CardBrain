@@ -416,7 +416,7 @@ function initCharts(root) {
 function initCopy(root) {
   $$("[data-copy]", root).forEach((btn) => btn.addEventListener("click", async () => {
     const text = $(btn.dataset.copy).textContent;
-    try { await navigator.clipboard.writeText(text); toast("Liste copiée : colle-la dans l'import de Mythic Tools."); }
+    try { await navigator.clipboard.writeText(text); toast(btn.dataset.copied || "Liste copiée : colle-la dans l'import de Mythic Tools."); }
     catch { toast("Copie impossible : sélectionne le texte à la main.", "err"); }
   }));
 }

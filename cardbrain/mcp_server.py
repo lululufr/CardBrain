@@ -15,8 +15,10 @@ from pydantic import Field
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+from starlette.routing import Mount
 
 from . import alerts, arena, collection, deckservices, drafts, library, prices
+from .app_api import build_app_api
 from .analysis import ownership, tags_by_oracle
 from .external.http import ExternalError
 from .external.scryfall import TAGS, upsert_oracle_cards
@@ -908,6 +910,7 @@ def build_public_app(svc: Services) -> Starlette:
     )
     prm_paths = {route.path for route in prm_routes}
     app.router.routes[:] = prm_routes + [r for r in app.router.routes if getattr(r, "path", None) not in prm_paths]
+    app.router.routes.append(Mount("/app/v1", app=build_app_api(svc)))  # the iPhone app (Rangement)
     app.add_middleware(
         RateLimitMiddleware,
         per_minute=settings.public_rate_limit_per_minute,
