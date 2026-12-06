@@ -4,7 +4,8 @@
 #   update.sh            met à jour s'il y a un nouveau commit sur la branche suivie
 #   update.sh --check    vérifie seulement (met à jour l'état affiché dans l'admin)
 #   update.sh --force    redéploie même sans nouveau commit
-#   update.sh --auto     mode timer : met à jour si CARDBRAIN_AUTO_UPDATE n'est pas "false"
+#   update.sh --auto     mode timer : met à jour si CARDBRAIN_AUTO_UPDATE n'est pas "false", et seulement un
+#                        commit dont les tests GitHub (.github/workflows/tests.yml) sont au vert
 #   update.sh --service  mode systemd : traite une demande de l'admin, sinon se comporte comme --auto
 #
 # Appelé par cardbrain-update.service (timer toutes les 10 min + bouton de l'admin) ou à la main en root.
@@ -41,6 +42,37 @@ env_value() {
 }
 
 branch() { git -C "$APP_DIR" rev-parse --abbrev-ref HEAD; }
+
+# GitHub checks (the Actions test run) of a commit: success, pending, failure, disabled (nothing to check: not a
+# GitHub repository, or CARDBRAIN_REQUIRE_CI=false) or unknown (GitHub unreachable).
+ci_state() {
+    local sha="$1" url repo body re='github\.com[:/]([^/]+/[^/]+)$'
+    if [[ "$(env_value CARDBRAIN_REQUIRE_CI | tr '[:upper:]' '[:lower:]')" =~ ^(false|0|no)$ ]]; then
+        echo disabled
+        return
+    fi
+    url="$(git -C "$APP_DIR" remote get-url origin 2>/dev/null || true)"
+    if [[ ! $url =~ $re ]]; then
+        echo disabled
+        return
+    fi
+    repo="${BASH_REMATCH[1]%.git}"
+    local api="https://api.github.com/repos/$repo/commits/$sha/check-runs?per_page=100"
+    if ! body="$(curl -fsS --max-time 20 -H "Accept: application/vnd.github+json" "$api" 2>/dev/null)"; then
+        echo unknown
+        return
+    fi
+    printf '%s' "$body" | "$APP_DIR/.venv/bin/python" -c '
+import json, sys
+runs = json.load(sys.stdin)["check_runs"]
+if not runs or any(r.get("status") != "completed" for r in runs):
+    print("pending")  # not started yet, or still running
+elif all(r.get("conclusion") in ("success", "skipped", "neutral") for r in runs):
+    print("success")
+else:
+    print("failure")
+' 2>/dev/null || echo unknown
+}
 
 # State shown in the admin UI. Written with the venv's Python when available so JSON escaping is right.
 write_status() {
@@ -270,6 +302,20 @@ main() {
             write_status rolled_back "Le commit ${remote_head:0:7} a déjà échoué : relance la mise à jour depuis l'admin pour réessayer."
             return
         fi
+        # Only a commit the test suite passed on GitHub is deployed by itself (the admin button still can).
+        case "$(ci_state "$remote_head")" in
+            success | disabled) ;;
+            pending)
+                write_status available "Mise à jour disponible : en attente des tests sur GitHub (${remote_head:0:7})."
+                return ;;
+            failure)
+                write_status failed "Tests en échec sur GitHub pour ${remote_head:0:7} : pas de mise à jour automatique (« Mettre à jour » la force)."
+                return ;;
+            *)
+                log "Tests GitHub de ${remote_head:0:7} invérifiables (GitHub injoignable ?) : nouvel essai au prochain passage."
+                write_status available "Mise à jour disponible, mais les tests GitHub n'ont pas pu être vérifiés : nouvel essai dans 10 min."
+                return ;;
+        esac
     fi
 
     if [[ "$local_head" == "$remote_head" ]]; then

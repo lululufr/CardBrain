@@ -11,6 +11,7 @@ import uvicorn
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
+from . import backup, updates
 from .admin import build_admin_app
 from .config import Settings, get_settings
 from .db import Database
@@ -46,8 +47,29 @@ async def check_mythic_session(svc) -> None:
         await asyncio.to_thread(svc.push.send, [note])
 
 
+async def daily_backup(svc) -> None:
+    """Daily copy of the database; a failure is notified (in the app and on the phone)."""
+    from . import alerts
+
+    try:
+        await asyncio.to_thread(backup.create, svc.settings.db_path, svc.settings.data_dir, "daily")
+        return
+    except Exception as exc:
+        log.exception("daily database backup failed")
+        error = f"{type(exc).__name__} : {exc}"
+    with svc.db.tx() as conn:
+        note = alerts.notify(conn, "system", "Sauvegarde de la base impossible",
+                             f"La copie quotidienne a échoué ({error[:200]}).", "/system")
+    if note:
+        await asyncio.to_thread(svc.push.send, [note])
+
+
 async def serve(settings: Settings) -> None:
     settings.resolved_secret_key()
+    try:  # before the migrations of a new version run
+        backup.before_new_version(settings.db_path, settings.data_dir, updates.version().get("commit"))
+    except Exception:  # never keep the service from starting: the daily copy will try again
+        log.exception("backup before the new version failed")
     db = Database(settings.db_path)
     db.init()
 
@@ -58,6 +80,7 @@ async def serve(settings: Settings) -> None:
     admin_app = build_admin_app(svc)
 
     async def daily() -> None:
+        await daily_backup(svc)  # first: the state before the day's sync
         if svc.mythic.discovery_auto and svc.mythic.writer.configured:
             try:  # new decks/binders created in Mythic are picked up without pasting links
                 await svc.mythic.discover(apply=True)

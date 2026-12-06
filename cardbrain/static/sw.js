@@ -32,7 +32,9 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(req)
         .then((resp) => {
-          if (resp.ok && req.mode === "navigate") caches.open(CACHE).then((c) => c.put(req, resp.clone()));
+          // Pages only: never keep a downloaded file (e.g. a database backup) in the offline cache.
+          const html = (resp.headers.get("Content-Type") || "").startsWith("text/html");
+          if (resp.ok && req.mode === "navigate" && html) caches.open(CACHE).then((c) => c.put(req, resp.clone()));
           return resp;
         })
         .catch(() => caches.match(req).then((hit) => hit || new Response(

@@ -12,12 +12,12 @@ from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
-from . import alerts, arena, collection, drafts, library, prices, store, updates
+from . import alerts, arena, backup, collection, drafts, library, prices, store, updates
 from .config import Settings
 from .external.http import ExternalError
 from .db import Database, utcnow
@@ -118,6 +118,16 @@ def format_day(value: str | None) -> str:
     return "/".join(reversed(parts)) if len(parts) == 3 else value
 
 
+def format_size(n: int | None) -> str:
+    """1536000 -> '1,5 Mo'."""
+    if n is None:
+        return "—"
+    for unit, size in (("Go", 1024 ** 3), ("Mo", 1024 ** 2), ("Ko", 1024)):
+        if n >= size:
+            return f"{n / size:.1f} {unit}".replace(".", ",")
+    return f"{n} o"
+
+
 def format_eur(value: float | None, sign: bool = False) -> str:
     if value is None:
         return "—"
@@ -193,6 +203,7 @@ def build_admin_app(svc: Services) -> FastAPI:
     templates.env.filters["dt"] = lambda v: format_datetime(v, settings.timezone)
     templates.env.filters["day"] = format_day
     templates.env.filters["eur"] = format_eur
+    templates.env.filters["filesize"] = format_size
     templates.env.filters["mana"] = mana_html
     templates.env.filters["identity"] = identity_html
 
@@ -632,7 +643,22 @@ def build_admin_app(svc: Services) -> FastAPI:
         info = updates.status(settings)
         busy = info["pending_request"] or (info["status"] or {}).get("state") in updates.BUSY_STATES
         return render(request, "system.html", info=info, busy=busy, running=running_version,
-                      enrich=svc.enricher.status(), **SETTINGS_BACK)
+                      enrich=svc.enricher.status(), backups=backup.list_backups(settings.data_dir), **SETTINGS_BACK)
+
+    @app.post("/system/backup", dependencies=[Depends(check_csrf)])
+    async def system_backup():
+        try:
+            path = await asyncio.to_thread(backup.create, settings.db_path, settings.data_dir, "manual")
+        except Exception as exc:  # disk full, permissions…: say it on the page
+            return back("/system", err=f"Sauvegarde impossible : {exc}")
+        return back("/system", ok=f"Sauvegarde faite : {path.name}")
+
+    @app.get("/system/backups/{name}")
+    def system_backup_download(name: str):
+        path = backup.path_of(settings.data_dir, name)
+        if not path:
+            raise HTTPException(404)
+        return FileResponse(path, media_type="application/gzip", filename=name)
 
     @app.post("/system/enrich", dependencies=[Depends(check_csrf)])
     async def system_enrich():

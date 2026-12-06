@@ -52,6 +52,33 @@
   <p class="hint">Données des cartes et prix chaque jour, rôles chaque semaine (une dizaine de minutes en arrière-plan).</p>
 </section>
 
+<section class="block">
+  <div class="block-head">
+    <h2>Sauvegardes</h2>
+    <form method="post" action="/system/backup">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" class="secondary small">Sauvegarder maintenant</button>
+    </form>
+  </div>
+  {% if backups %}
+  <div class="rows">
+    {% for b in backups %}
+    <a class="row no-thumb" href="/system/backups/{{ b.name }}" download>
+      <span class="minw0">
+        <span class="name">{{ b.created_at|dt }}</span>
+        <span class="sub">{{ b.reason }} · {{ b.size|filesize }}</span>
+      </span>
+      <span class="right small muted">Télécharger</span>
+    </a>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="muted small">Pas encore de sauvegarde : la première sera faite cette nuit, ou maintenant avec le bouton.</p>
+  {% endif %}
+  <p class="hint">Copie de la base chaque nuit et avant chaque nouvelle version, dans le dossier <code>backups</code> des données de CardBrain.
+    Sont gardées les 3 dernières, la dernière de chacun des 7 derniers jours et de chacune des 8 dernières semaines.
+    Elles sont sur le même serveur que la base : télécharges-en une de temps en temps, ou sauvegarde ce dossier ailleurs.</p>
+</section>
 {% if info.log %}
 <section class="block">
   <h2>Journal des mises à jour</h2>

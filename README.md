@@ -188,14 +188,15 @@ Le script :
 | Réinstaller / réparer | relancer la commande `curl … \| bash` (config et données conservées) |
 | Modifier la config | éditer `/etc/cardbrain/cardbrain.env` puis `systemctl restart cardbrain` |
 | Logs | `journalctl -u cardbrain -f` |
-| Sauvegarder | copier `/var/lib/cardbrain` (base SQLite + clé secrète) |
+| Sauvegarder | automatique pour la base (voir *Sauvegardes*) ; tout `/var/lib/cardbrain` pour la session Mythic et les clés |
 
 Le code dans `/opt/cardbrain` appartient à root : le service n'a le droit d'écrire que dans `/var/lib/cardbrain`.
 
 ### Mises à jour automatiques
 
 `cardbrain-update.timer` vérifie la branche `main` de GitHub **toutes les 10 minutes**. S'il y a un
-nouveau commit, `scripts/update.sh` :
+nouveau commit **dont les tests sont passés sur GitHub** (GitHub Actions, `.github/workflows/tests.yml`, à chaque
+push), `scripts/update.sh` :
 
 1. récupère le code (`git merge --ff-only`) ;
 2. met à jour les dépendances Python, et Chromium + ses bibliothèques si la version de Playwright a changé ;
@@ -203,6 +204,10 @@ nouveau commit, `scripts/update.sh` :
 4. vérifie que **la nouvelle version** répond sur `/healthz` ;
 5. sinon **revient automatiquement à la version précédente** et ne retente plus ce commit tout seul
    (le bouton de l'admin permet de réessayer).
+
+Un commit dont les tests tournent encore attend le passage suivant ; un commit dont les tests échouent n'est
+pas déployé tout seul (la page Système le signale, et *Mettre à jour maintenant* force le déploiement). Sans
+dépôt GitHub, ou avec `CARDBRAIN_REQUIRE_CI=false`, cette vérification est sautée.
 
 La page **Système** de l'admin affiche la version en cours, l'état (à jour, mise à jour disponible,
 échec / retour arrière), les commits en attente et le journal des mises à jour, avec les boutons
@@ -212,8 +217,32 @@ seulement un fichier de demande que `cardbrain-update.path` (root) surveille.
 Pour désactiver l'automatisme et garder seulement la notification : `CARDBRAIN_AUTO_UPDATE=false`
 dans `/etc/cardbrain/cardbrain.env`. Pour changer la fréquence : `systemctl edit cardbrain-update.timer`.
 
-> Tout commit poussé sur `main` est déployé sur le serveur en quelques minutes : protège l'accès en
+> Tout commit poussé sur `main` et testé est déployé sur le serveur en quelques minutes : protège l'accès en
 > écriture au dépôt GitHub (2FA).
+
+### Sauvegardes
+
+CardBrain copie sa base SQLite **chaque nuit** (avant la synchronisation) et **à chaque démarrage d'une nouvelle
+version**, avant ses migrations, dans `/var/lib/cardbrain/backups` (compressée, sans le cache des services
+externes). Il garde les 3 dernières copies, la dernière de chacun des 7 derniers jours et celle de chacune des
+8 dernières semaines. La page **Système** les liste, permet d'en faire une tout de suite et de les télécharger ;
+un échec de la copie nocturne arrive en notification.
+
+Les copies restent sur le même disque que la base : télécharges-en une de temps en temps, ou inclus
+`/var/lib/cardbrain` dans les sauvegardes du serveur (Proxmox…). La base ne contient ni la session Mythic Tools
+(`mythic-profile/`) ni les clés (`secret.key`, `vapid_private.pem`).
+
+Restaurer une copie (en root) :
+
+```bash
+systemctl stop cardbrain
+cd /var/lib/cardbrain
+cp cardbrain.db cardbrain.db.avant-restauration
+rm -f cardbrain.db-wal cardbrain.db-shm
+gunzip -c backups/cardbrain-AAAAMMJJ-HHMMSS-daily.db.gz > cardbrain.db
+chown cardbrain:cardbrain cardbrain.db
+systemctl start cardbrain
+```
 
 ## Installation avec Docker
 
