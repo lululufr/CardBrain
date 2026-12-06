@@ -191,6 +191,22 @@ def _status_overview(conn: sqlite3.Connection) -> dict[str, Any]:
                     "carte par carte. « unknown » = synchro faite sans la session Mythic."}
 
 
+def deck_todo(conn: sqlite3.Connection) -> dict[int, dict[str, Any]]:
+    """What is left to do for each deck, from Mythic's markers (same counts as the deck page, maybeboard aside):
+    copies to take from the boxes/binders (same or other printing), copies only in other decks, copies to buy.
+    Decks with unknown markers (synced without the Mythic session) are left out."""
+    out: dict[int, dict[str, Any]] = {}
+    for d in _status_overview(conn)["decks"]:
+        s = d["summary"]
+        if s.get("unknown"):  # some markers unknown: nothing reliable to say
+            continue
+        todo = {"take": s.get("exact_match", 0) + s.get("alt_version", 0), "elsewhere": s.get("in_deck_only", 0),
+                "buy": s.get("none", 0)}
+        todo["complete"] = not any(todo.values())
+        out[d["id"]] = todo
+    return out
+
+
 def deck_collection_status(conn: sqlite3.Connection, ref: str | int | None = None,
                            statuses: list[str] | None = None) -> dict[str, Any] | None:
     """Mythic's collection markers for the cards of a deck: which are taken from the collection (owned, and from

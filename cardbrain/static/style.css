@@ -196,6 +196,9 @@ a.row:active, details.card > summary:active { background: var(--accent-soft); }
 .mark-in_deck_only { background: radial-gradient(circle, var(--muted) 0 35%, transparent 40%); }
 .mark-none { border-color: var(--down); }
 .mark-unknown { border-style: dashed; }
+/* What is left to do on a deck (home page), with the same markers. */
+.todo { display: flex; flex-wrap: wrap; gap: 1px 10px; margin-top: 3px; color: var(--muted); font-size: 12.5px; }
+.todo .mark { margin: 0 4px 1px 0; }
 
 details.card > summary { list-style: none; cursor: pointer; }
 details.card > summary::-webkit-details-marker { display: none; }

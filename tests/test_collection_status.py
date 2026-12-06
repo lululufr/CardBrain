@@ -210,3 +210,35 @@ async def test_mythic_is_the_source_of_truth_for_ownership(db, svc, fetcher):
     with db.tx() as conn:  # the deck is gone from CardBrain: its Goblin is free again in the binder
         store.delete_source(conn, deck_id)
         assert collection.availability(conn, ["Goblin Guide"])[0]["free"] == 2
+
+
+async def test_home_page_shows_what_is_left_per_deck(db, svc, fetcher):
+    from starlette.testclient import TestClient
+
+    from cardbrain.admin import build_admin_app
+
+    await _sync(db, svc.sync, fetcher, connected=True)
+    with db.tx() as conn:
+        # Sol Ring (same printing) and Armageddon (other printing) are free in a binder, Goblin Guide sits in Lyra.
+        assert collection.deck_todo(conn) == {1: {"take": 2, "elsewhere": 1, "buy": 1, "complete": False}}
+
+    with TestClient(build_admin_app(svc), base_url="https://admin.example.internal") as client:
+        page = client.get("/").text  # Mythic not connected: the counts, no button
+        assert "2 à prendre" in page and "1 à acheter" in page and "1 dans un autre deck" in page
+        assert "/sources/1/link" not in page
+
+        fake = FakeWriter()
+        svc.mythic.writer = fake
+        page = client.get("/").text
+        assert 'action="/sources/1/link"' in page and 'name="from_page" value="home"' in page
+        resp = client.post("/sources/1/link", data={"csrf": client.cookies["cb_csrf"], "from_page": "home"},
+                           follow_redirects=False)
+        assert resp.status_code == 303 and resp.headers["location"].startswith("/?ok=")
+
+
+async def test_deck_todo_complete_and_unknown(db, sync, fetcher):
+    await _sync(db, sync, fetcher, connected=False)  # read anonymously: markers unknown, nothing to show
+    with db.tx() as conn:
+        assert collection.deck_todo(conn) == {}
+        conn.execute("UPDATE entries SET collection_status = 'owned'")
+        assert collection.deck_todo(conn) == {1: {"take": 0, "elsewhere": 0, "buy": 0, "complete": True}}

@@ -265,6 +265,7 @@ def build_admin_app(svc: Services) -> FastAPI:
             stats = library.library_stats(conn)
             last_run = conn.execute("SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1").fetchone()
             draft_list = drafts.list_all(conn)
+            todo = collection.deck_todo(conn)  # what is left to do on each deck, from Mythic's markers
             # One picture per source: the commander for decks, the priciest card for binders.
             images = {r["source_id"]: r["image_url"] for r in conn.execute("""
                 SELECT e.source_id, COALESCE(o.image_fr, c.image_url, o.image_url) AS image_url FROM entries e
@@ -273,7 +274,7 @@ def build_admin_app(svc: Services) -> FastAPI:
                 GROUP BY e.source_id HAVING MAX((e.board = 'commander') * 100000 + COALESCE(c.price_eur, 0))
             """)}
         return render(request, "index.html", sources=sources, stats=stats, last_run=dict(last_run) if last_run else None,
-                      images=images, drafts=draft_list, mythic_ready=svc.mythic.writer.configured)
+                      images=images, drafts=draft_list, todo=todo, mythic_ready=svc.mythic.writer.configured)
 
     @app.get("/sources/{source_id}", response_class=HTMLResponse)
     async def source_detail(request: Request, source_id: int):
@@ -569,15 +570,16 @@ def build_admin_app(svc: Services) -> FastAPI:
         return back(ok="Source retirée (elle ne sera pas réajoutée par la découverte automatique).")
 
     @app.post("/sources/{source_id}/link", dependencies=[Depends(check_csrf)])
-    async def source_link(source_id: int):
+    async def source_link(source_id: int, from_page: str = Form("")):
+        target = "/" if from_page == "home" else f"/sources/{source_id}"
         try:
             result = await svc.mythic.link_collection(str(source_id))
         except MythicError as exc:
-            return back(f"/sources/{source_id}", err=str(exc))
+            return back(target, err=str(exc))
         msg = "Cartes prises dans tes classeurs (exemplaires libres) : synchronisation en cours."
         if result.get("pull_list_url"):
             msg += " Liste des cartes à sortir des classeurs disponible dans Mythic."
-        return back(f"/sources/{source_id}", ok=msg)
+        return back(target, ok=msg)
 
     @app.post("/discover", dependencies=[Depends(check_csrf)])
     async def discover():

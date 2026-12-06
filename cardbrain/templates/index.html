@@ -68,21 +68,44 @@
     </details>
   </div>
 </div>
+{% macro source_text(s, t) %}
+  <span class="name">{{ s.name or "En attente de synchronisation" }}</span>
+  <span class="sub">
+    {% if s.kind == "deck" %}{{ s.commander or s.format or "Deck" }}{% else %}Classeur{% endif %}
+    · {{ s.card_count or 0 }} cartes
+    {% if s.status == "error" %} · <span class="down">erreur</span>{% elif s.status != "ok" %} · en attente{% endif %}
+  </span>
+  {% if t %}
+  <span class="todo">
+    {% if t.complete %}<span class="up">✓ Tout est dans ta collection</span>{% endif %}
+    {% if t.take %}<span><span class="mark mark-exact_match" aria-hidden="true"></span>{{ t.take }} à prendre</span>{% endif %}
+    {% if t.buy %}<span><span class="mark mark-none" aria-hidden="true"></span>{{ t.buy }} à acheter</span>{% endif %}
+    {% if t.elsewhere %}<span><span class="mark mark-in_deck_only" aria-hidden="true"></span>{{ t.elsewhere }} dans un autre deck</span>{% endif %}
+  </span>
+  {% endif %}
+{% endmacro %}
 {% if sources %}
 <div class="rows">
   {% for s in sources %}
+  {% set t = todo.get(s.id) %}
+  {% if mythic_ready and t and t.take %}
+  <div class="row">
+    {{ thumb(images.get(s.id), s.colors, s.name) }}
+    <a class="minw0" href="/sources/{{ s.id }}">{{ source_text(s, t) }}</a>
+    <span class="right">
+      <form method="post" action="/sources/{{ s.id }}/link" data-confirm="Prendre dans tes classeurs les {{ t.take }} cartes libres qui manquent à « {{ s.name }} » (Update to Match Collection dans Mythic) ?">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="from_page" value="home">
+        <button class="secondary small" aria-label="Prendre dans mes classeurs les cartes de {{ s.name }}">Prendre</button>
+      </form>
+    </span>
+  </div>
+  {% else %}
   <a class="row" href="/sources/{{ s.id }}">
     {{ thumb(images.get(s.id), s.colors if s.kind == "deck" else "", s.name) }}
-    <span class="minw0">
-      <span class="name">{{ s.name or "En attente de synchronisation" }}</span>
-      <span class="sub">
-        {% if s.kind == "deck" %}{{ s.commander or s.format or "Deck" }}{% else %}Classeur{% endif %}
-        · {{ s.card_count or 0 }} cartes
-        {% if s.status == "error" %} · <span class="down">erreur</span>{% elif s.status != "ok" %} · en attente{% endif %}
-      </span>
-    </span>
+    <span class="minw0">{{ source_text(s, t) }}</span>
     <span class="right">{% if s.kind == "deck" %}{{ (s.colors or "")|identity }}{% endif %}</span>
   </a>
+  {% endif %}
   {% endfor %}
 </div>
 {% if last_run %}
