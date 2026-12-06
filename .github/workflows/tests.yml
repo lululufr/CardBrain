@@ -17,12 +17,12 @@ concurrency:
 
 jobs:
   pytest:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # an image Playwright installs its dependencies on
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2  # no floating major tag on this action
         with:
           enable-cache: true
 
