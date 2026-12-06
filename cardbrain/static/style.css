@@ -242,7 +242,10 @@ details.card[open] > summary { background: var(--accent-soft); }
 .spark polygon { fill: var(--accent-soft); stroke: none; }
 .tabs { display: flex; gap: 6px; margin-bottom: 10px; }
 
-pre.log { max-height: 320px; overflow-y: auto; font-size: 12px; }
+/* Journal: opens scrolled to the bottom (column-reverse), so the latest update shows, still read top to bottom. */
+.log { max-height: 320px; overflow-y: auto; display: flex; flex-direction: column-reverse;
+       background: var(--bg); border: 1px solid var(--border); border-radius: 8px; }
+.log pre { flex: none; overflow: visible; margin: 0; border: 0; font-size: 12px; }
 .pager { display: flex; justify-content: space-between; gap: 10px; margin-top: 12px; }
 .help summary { cursor: pointer; color: var(--accent); font-size: 13px; padding-top: 10px; }
 .help table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; }

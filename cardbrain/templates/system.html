@@ -82,7 +82,7 @@
 {% if info.log %}
 <section class="block">
   <h2>Journal des mises à jour</h2>
-  <pre class="log">{{ info.log | join("\n") }}</pre>
+  <div class="log"><pre>{{ info.log | join("\n") }}</pre></div>
 </section>
 {% endif %}
 {% endblock %}
