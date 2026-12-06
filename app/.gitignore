@@ -41,3 +41,6 @@ example
 # generated native folders
 /ios
 /android
+
+# copied from node_modules by scripts/web-assets.mjs
+/public/zxing_reader.wasm

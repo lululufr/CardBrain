@@ -164,6 +164,13 @@ def _json_script(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
 
 
+def _qr(data: str) -> str:
+    """A QR code as an SVG data URI (black on white: the iPhone's camera reads it best)."""
+    import segno
+
+    return segno.make(data, error="m").svg_data_uri(scale=5, border=2, dark="#000000", light="#ffffff")
+
+
 def _export_text(deck) -> str:
     """Plain decklist accepted by Mythic Tools' import (and Moxfield/Archidekt)."""
     lines = ["Commander"] + [f"{e.quantity} {e.name}" for e in deck.commanders]
@@ -517,8 +524,9 @@ def build_admin_app(svc: Services) -> FastAPI:
                 "(SELECT MAX(last_used_at) FROM oauth_tokens t WHERE t.client_id = c.client_id) AS last_used_at, "
                 "(SELECT COUNT(*) FROM oauth_tokens t WHERE t.client_id = c.client_id AND t.revoked = 0) AS active "
                 "FROM oauth_clients c ORDER BY c.revoked, c.created_at DESC")]
+        app_url = settings.public_base_url.rstrip("/") + "/app/"
         return render(request, "access.html", tokens=tokens, clients=clients, new_token_value=new_token_value,
-                      app_connect=app_connect, **SETTINGS_BACK)
+                      app_connect=app_connect, app_url=app_url, app_url_qr=_qr(app_url), **SETTINGS_BACK)
 
     # --- settings ("Réglages" tab: a hub, then one page per topic) --------------------------------------
 
@@ -629,7 +637,6 @@ def build_admin_app(svc: Services) -> FastAPI:
     @app.post("/tokens/app", dependencies=[Depends(check_csrf)])
     def connect_app(request: Request):
         """A token for the iPhone app (read + describe the storage), handed over as a code and its QR code."""
-        import segno
         from urllib.parse import urlencode
 
         token = new_token(STATIC_TOKEN_PREFIX)
@@ -639,9 +646,8 @@ def build_admin_app(svc: Services) -> FastAPI:
                 ("App iPhone", hash_token(token), token[:8], f"{SCOPE_READ} {SCOPE_STORAGE}", utcnow()),
             )
         code = "cardbrain://connect?" + urlencode({"server": settings.public_base_url, "token": token})
-        qr = segno.make(code, error="m").svg_data_uri(scale=5, border=2, dark="#000000", light="#ffffff")
         # Shown once, never stored in clear.
-        return access_page(request, app_connect={"code": code, "qr": qr})
+        return access_page(request, app_connect={"code": code, "qr": _qr(code)})
 
     @app.post("/tokens/{token_id}/revoke", dependencies=[Depends(check_csrf)])
     def revoke_token(token_id: int):

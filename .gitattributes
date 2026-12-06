@@ -2,3 +2,5 @@
 *.sh text eol=lf
 deploy/* text eol=lf
 Dockerfile text eol=lf
+# The web app build (npm --prefix app run build:web): generated, kept out of diffs.
+cardbrain/webapp/** linguist-generated=true -diff

@@ -1,4 +1,4 @@
-// Connect the app to the user's CardBrain server with the code the admin shows (Claude → App iPhone).
+// Connect the app to the user's CardBrain server with the code the admin shows (Réglages › Claude › App iPhone).
 
 import * as Clipboard from 'expo-clipboard';
 import { router } from 'expo-router';
@@ -6,10 +6,18 @@ import { useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Button, Card, ErrorBox, Txt, styles as ui } from '@/components/ui';
+import { Button, Card, ErrorBox, Icon, Txt, styles as ui } from '@/components/ui';
 import { ApiError, parseConnectionCode } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { C, F } from '@/lib/theme';
+
+/** Safari on the iPhone, not the app added to the home screen: that one keeps its own storage, so connect there. */
+function openedInSafari() {
+  if (Platform.OS !== 'web' || typeof navigator === 'undefined') return false;
+  const standalone = (navigator as Navigator & { standalone?: boolean }).standalone === true
+    || globalThis.matchMedia?.('(display-mode: standalone)').matches;
+  return /iPhone|iPad|iPod/.test(navigator.userAgent) && !standalone;
+}
 
 export default function ConnectScreen() {
   const insets = useSafeAreaInsets();
@@ -50,14 +58,24 @@ export default function ConnectScreen() {
           <Txt variant="small">Le plan de tes boîtes et classeurs, la route pour monter un deck, et où est chaque carte.</Txt>
         </View>
 
+        {openedInSafari() ? (
+          <Card style={{ gap: 10, borderWidth: 1, borderColor: C.accent }}>
+            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+              <Icon name="plus" size={18} color={C.accent} />
+              <Txt variant="strong">D’abord, ajoute CardBrain à l’écran d’accueil</Txt>
+            </View>
+            <Txt variant="body">Dans Safari : Partager › <Txt variant="strong">Sur l’écran d’accueil</Txt>. Puis ouvre CardBrain depuis son icône et connecte-toi là : la connexion faite ici, dans Safari, n’y passe pas.</Txt>
+          </Card>
+        ) : null}
+
         <Card style={{ gap: 10 }}>
           <Txt variant="overline">Connexion</Txt>
           <Txt variant="body">1. Dans l’admin CardBrain : Réglages › Claude › <Txt variant="strong">Connecter l’app iPhone</Txt>.</Txt>
-          <Txt variant="body">2. Copie le code, puis reviens ici.</Txt>
+          <Txt variant="body">2. Scanne le QR code qui s’affiche, ou copie le code et colle-le ici.</Txt>
         </Card>
 
-        <Button label="Coller le code" icon="paste" onPress={paste} loading={busy} />
-        <Button label="Scanner le QR code" icon="scan" variant="secondary" onPress={() => router.push('/scan-code')} disabled={busy} />
+        <Button label="Scanner le QR code" icon="scan" onPress={() => router.push('/scan-code')} disabled={busy} />
+        <Button label="Coller le code" icon="paste" variant="secondary" onPress={paste} loading={busy} />
 
         <View style={{ gap: 8 }}>
           <Txt variant="overline">Ou saisis-le</Txt>

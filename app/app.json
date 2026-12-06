@@ -8,7 +8,6 @@
     "scheme": "cardbrain",
     "userInterfaceStyle": "dark",
     "ios": {
-      "icon": "./assets/expo.icon",
       "bundleIdentifier": "fr.lululu.cardbrain",
       "supportsTablet": false
     },
@@ -24,7 +23,13 @@
     },
     "web": {
       "output": "single",
-      "favicon": "./assets/images/favicon.png"
+      "favicon": "./assets/images/favicon.png",
+      "name": "CardBrain",
+      "shortName": "CardBrain",
+      "lang": "fr",
+      "description": "Le rangement de tes cartes Magic : plan des boîtes, monter un deck, où est chaque carte.",
+      "themeColor": "#0e0d12",
+      "backgroundColor": "#0e0d12"
     },
     "plugins": [
       "expo-router",
@@ -48,7 +53,8 @@
     ],
     "experiments": {
       "typedRoutes": true,
-      "reactCompiler": true
+      "reactCompiler": true,
+      "baseUrl": "/app"
     }
   }
 }

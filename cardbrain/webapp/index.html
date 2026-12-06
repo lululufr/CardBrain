@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <!-- maximum-scale=1: no zoom when a field gets the focus (iOS still lets the user pinch). viewport-fit=cover: full
+         screen on the iPhone, the safe areas are left to the app. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+    <title>CardBrain</title>
+    <!-- Added to the home screen, CardBrain opens full screen like an app. -->
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="CardBrain" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="apple-touch-icon" href="/app/apple-touch-icon.png" />
+    <link rel="manifest" href="/app/manifest.webmanifest" />
+    <!-- The `react-native-web` recommended style reset: https://necolas.github.io/react-native-web/docs/setup/#root-element -->
+    <style id="expo-reset">
+      html,
+      body {
+        height: 100%;
+        background-color: #0e0d12;
+      }
+      body {
+        overflow: hidden;
+        overscroll-behavior: none;
+        -webkit-tap-highlight-color: transparent;
+        -webkit-text-size-adjust: 100%;
+      }
+      #root {
+        display: flex;
+        height: 100%;
+        flex: 1;
+      }
+    </style>
+  <meta name="theme-color" content="#0e0d12">
+<meta name="description" content="Le rangement de tes cartes Magic : plan des boîtes, monter un deck, où est chaque carte.">
+<link rel="icon" href="/app/favicon.ico"/><link rel="preload" href="/app/_expo/static/css/native-tabs.module-78b0f59737571f455720970791a36bdd.css" as="style">
+<link rel="stylesheet" href="/app/_expo/static/css/native-tabs.module-78b0f59737571f455720970791a36bdd.css"></head>
+
+  <body>
+    <noscript>CardBrain a besoin de JavaScript.</noscript>
+    <div id="root"></div>
+  <script src="/app/_expo/static/js/web/__expo-metro-runtime-58e8f654586b3f72ac39054d221562bd.js" defer></script><script src="/app/_expo/static/js/web/__common-4271a48c9f97da6c62f44e2d3e6439c0.js" defer></script><script src="/app/_expo/static/js/web/entry-84fddf33f323149057dca4971411dce5.js" defer></script>
+</body>
+</html>

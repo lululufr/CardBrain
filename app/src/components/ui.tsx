@@ -5,7 +5,6 @@ import { SymbolView } from 'expo-symbols';
 import type { ReactNode } from 'react';
 import {
   ActivityIndicator,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -19,8 +18,8 @@ import type { SFSymbol } from 'sf-symbols-typescript';
 
 import { C, F, MANA, R } from '@/lib/theme';
 
-/** Space above a tab screen's title: the tab bar sits at the bottom on the iPhone, at the top on the web preview. */
-export const TAB_TOP = Platform.OS === 'web' ? 64 : 12;
+/** Space above a tab screen's title, below the safe area (the tab bar sits at the bottom, on the iPhone and the web). */
+export const TAB_TOP = 12;
 
 // --- icons: SF Symbols on the iPhone, Material Symbols on the web preview -------------------------------------
 

@@ -7,8 +7,11 @@ import { StyleSheet, View } from 'react-native';
 
 import { Button, ErrorBox, Loading, Txt } from '@/components/ui';
 import { ApiError, parseConnectionCode } from '@/lib/api';
+import { serveQrDecoderLocally } from '@/lib/qr-decoder';
 import { useSession } from '@/lib/session';
 import { C, R } from '@/lib/theme';
+
+serveQrDecoderLocally();
 
 export default function ScanCodeScreen() {
   const { connect } = useSession();

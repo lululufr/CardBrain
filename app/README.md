@@ -3,24 +3,31 @@
 L’app Rangement de CardBrain : le plan de tes boîtes et classeurs, monter et démonter un deck arrêt par arrêt, retrouver une carte.
 Expo (React Native), elle parle au serveur CardBrain par `/app/v1` avec un jeton créé dans l’admin.
 
-## Essayer sur l’iPhone
+## L’installer sur l’iPhone (app web)
 
-1. Dans l’admin CardBrain, page **Accès**, bouton **Connecter l’app iPhone** : un QR code et un code à copier.
-2. Sur le PC, depuis ce dossier :
+Le serveur CardBrain sert l’app à l’adresse `https://<ton serveur>/app/`. Pas de compte Apple, pas de PC allumé :
 
-   ```bash
-   npm install
-   npx expo start
-   ```
+1. Dans l’admin : **Réglages › Claude › App iPhone**. Scanne le QR code de l’adresse avec l’appareil photo de l’iPhone (ou ouvre l’adresse dans Safari).
+2. Dans Safari : Partager › **Sur l’écran d’accueil**. Ouvre CardBrain depuis son icône : elle s’ouvre en plein écran.
+3. Dans l’admin, **Connecter l’app iPhone** ; dans l’app, **Scanner le QR code**.
 
-3. Sur l’iPhone, installe **Expo Go** (App Store), puis scanne avec l’appareil photo le QR code affiché par `expo start` (pas celui de l’admin) : l’app s’ouvre dans Expo Go.
-4. Dans l’app : **Coller le code** (copié depuis l’admin) ou **Scanner le QR code** de l’admin.
+La connexion se fait dans l’app ouverte depuis l’icône : elle ne partage pas le stockage de Safari.
 
-L’iPhone et le PC doivent être sur le même réseau ; sinon `npx expo start --tunnel`.
+## Mettre à jour l’app web
 
-## Vérifier avant de livrer
+Le serveur n’a pas Node.js : la version web est construite ici et commitée dans `cardbrain/webapp/`.
 
 ```bash
+npm --prefix app run build:web
+```
+
+Après chaque changement dans `app/`, relance-le et commite `cardbrain/webapp/` avec le changement : un test (`tests/test_webapp.py`) compare l’export aux sources et bloque le déploiement s’il est en retard.
+
+## Développer
+
+```bash
+npm install
+npx expo start          # Expo Go sur l’iPhone (même Wi-Fi), ou w pour le navigateur
 npx expo lint
 npx tsc --noEmit
 ```
