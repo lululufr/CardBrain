@@ -66,6 +66,11 @@ def build_services(settings: Settings, db: Database, fetcher: Fetcher,
     writer = MythicWriter(settings.data_dir / "mythic-profile", headless=settings.browser_headless,
                           timeout_seconds=max(settings.fetch_timeout_seconds, 45))
     sync = SyncService(db, fetcher, enricher, reader=writer)
+
+    async def push_notes(notes: list[dict]) -> None:
+        await asyncio.to_thread(push.send, notes)
+
+    sync.on_notify = push_notes
     return Services(
         settings=settings,
         db=db,

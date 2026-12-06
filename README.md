@@ -54,7 +54,7 @@ Pont auto-hébergé entre **Mythic Tools** (tes decks et classeurs Magic) et **C
 | `shopping_list` | Cartes à acheter pour un deck, avec prix et total, prête à coller dans Cardmarket |
 | `price_report` | Valeur de la collection dans le temps, plus fortes hausses / baisses (pondérées par tes quantités, foil compris), cartes les plus chères, valeur qui dort dans les classeurs |
 | `price_history` | Historique quotidien du prix de chaque impression possédée d'une carte |
-| `trigger_sync` | Relance une synchronisation |
+| `trigger_sync` | Relance une synchronisation : tout, ou **un seul deck / classeur** (une vingtaine de secondes) |
 
 Exemple : *« Construis-moi un deck Commander autour de Niv-Mizzet avec mes cartes, vise le bracket 3, et
 dis-moi ce qu'il faudrait acheter pour moins de 30 €. »*
@@ -136,9 +136,11 @@ CardBrain n'est pas réajouté.
 
 Après chaque relevé de prix, CardBrain vérifie : les cartes que tu possèdes qui bougent fortement en un jour
 (15 % et 2 € par défaut), les cartes de ta liste de souhaits qui passent sous ton prix cible, et les variations de
-la collection entière. Les alertes apparaissent dans l'onglet Prix et arrivent en **notification** sur ton
-téléphone (bouton « Activer les notifications » ; sur iPhone, installe d'abord l'application sur l'écran
-d'accueil). Au premier passage nocturne, CardBrain importe aussi **90 jours d'historique** depuis
+la collection entière. Après chaque synchronisation, il signale aussi la carte qui manquait à un deck ou à un
+brouillon et qui vient d'arriver, libre, dans une boîte ou un classeur (achetée, ou retirée d'un autre deck) :
+« Anneau solaire est libre pour Jace », avec le classeur où la prendre. Les alertes apparaissent dans l'onglet Prix
+et arrivent en **notification** sur ton téléphone (bouton « Activer les notifications » ; sur iPhone, installe
+d'abord l'application sur l'écran d'accueil). Au premier passage nocturne, CardBrain importe aussi **90 jours d'historique** depuis
 [MTGJSON](https://mtgjson.com/) pour que les courbes soient utiles tout de suite.
 
 ### En français

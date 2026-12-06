@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
 from .db import Database, utcnow
@@ -11,7 +12,7 @@ from .enrich import Enricher
 from .mythic.fetcher import FetchError, FetchResult
 from .mythic.links import MythicLink, parse_link
 from .mythic.parser import PayloadError, parse_deck_payload, parse_formats_payload, parse_list_payload
-from . import store
+from . import alerts, store
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +29,8 @@ class SyncService:
         self.reader = reader  # MythicWriter: reads as the logged-in user when a session is configured
         self._lock = asyncio.Lock()
         self._tasks: set[asyncio.Task] = set()
+        # Sends the notifications a sync produced (Web Push), wired by services.build_services.
+        self.on_notify: Callable[[list[dict[str, Any]]], Awaitable[Any]] | None = None
 
     @property
     def running(self) -> bool:
@@ -55,6 +58,9 @@ class SyncService:
                     query += f" WHERE id IN ({', '.join('?' * len(source_ids))})"
                     params = tuple(source_ids)
                 sources = [(r["id"], r["url"]) for r in conn.execute(query + " ORDER BY id", params)]
+                # What was free in the boxes/binders before, to tell the decks a card they miss just became free.
+                known = {r["id"] for r in conn.execute("SELECT id FROM sources WHERE last_synced_at IS NOT NULL")}
+                free_before = alerts.free_copies(conn)
 
             ok = failed = 0
             errors: list[str] = []
@@ -84,6 +90,13 @@ class SyncService:
                      run_id),
                 )
             log.info("sync run %s (%s): %s ok, %s failed", run_id, trigger, ok, failed)
+            notes = self._newly_free(free_before, known) if ok else []
+
+        if notes and self.on_notify:
+            try:
+                await self.on_notify(notes)
+            except Exception:  # the notifications are saved in the app anyway
+                log.exception("push of the sync notifications failed")
 
         # Outside the lock: enrichment can take minutes the first time and must not block other syncs.
         if self.enricher and ok:
@@ -92,6 +105,14 @@ class SyncService:
             except Exception:  # best effort; the sync itself succeeded
                 log.exception("Scryfall enrichment after sync failed")
         return int(run_id)
+
+    def _newly_free(self, free_before: dict[str, int], known: set[int]) -> list[dict[str, Any]]:
+        try:
+            with self.db.tx() as conn:
+                return alerts.newly_free_for_decks(conn, free_before, known)
+        except Exception:  # an alert must never fail the sync
+            log.exception("free cards alert failed")
+            return []
 
     async def _read_connected(self, sources: list[tuple[int, str]]) -> tuple[dict[str, Any], str | None]:
         """Read every source with the Mythic session when there is one; failures fall back to anonymous."""

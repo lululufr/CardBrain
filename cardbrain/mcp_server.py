@@ -98,7 +98,8 @@ on their phone when the price is reached; price_alerts lists recent price notifi
 Prices: price_report gives the library value over time, gainers/losers and valuable cards sitting in binders
 (daily Cardmarket snapshots, history starts when tracking began); price_history gives one card's curve.
 Names: results carry name_fr (French name) when known; answer with French card names when the user does. Data is as fresh as the last sync;
-call trigger_sync if the user just changed something in Mythic Tools.
+call trigger_sync if the user just changed something in Mythic Tools (trigger_sync deck=<name> when it is one deck or
+binder: seconds instead of minutes).
 """
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
@@ -823,8 +824,8 @@ def build_public_app(svc: Services) -> Starlette:
 
     @server.tool(annotations=READ_ONLY)
     async def price_alerts(limit: Annotated[int, Field(ge=1, le=100)] = 30) -> dict[str, Any]:
-        """Recent price notifications (owned cards that moved, wishlist targets reached, collection value moves)
-        and the current alert thresholds."""
+        """Recent notifications (owned cards whose price moved, wishlist targets reached, collection value moves,
+        cards a deck or draft misses that just became free in a box/binder) and the current alert thresholds."""
         def run(conn):
             return {"notifications": alerts.notifications(conn, limit=limit), "settings": alerts.get_settings(conn)}
         return await q(run)
@@ -861,11 +862,26 @@ def build_public_app(svc: Services) -> Starlette:
         return result or {"found": False, "message": f"'{card}' n'est pas dans la bibliothèque."}
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=True, openWorldHint=True))
-    async def trigger_sync() -> dict[str, Any]:
-        """Start a fresh sync of every registered Mythic Tools link (background, ~5-10 s per link), followed by a
-        Scryfall data refresh. Call library_stats afterwards to see the result."""
-        started = svc.sync.start_background(trigger="mcp")
-        return {"started": started, "message": "Synchronisation lancée." if started else "Une synchronisation est déjà en cours."}
+    async def trigger_sync(
+        deck: Annotated[str | None, Field(description="Only this synced deck or binder (name or id, see list_sources): "
+                                                       "~20 s instead of minutes. Omit to sync everything")] = None,
+    ) -> dict[str, Any]:
+        """Start a fresh sync in the background, followed by a Scryfall data refresh: one deck or binder (`deck`,
+        about 20 s: use it after the user changed that deck in Mythic Tools), or every registered Mythic Tools link
+        (about 20 s per link). Call get_deck or library_stats afterwards to see the result."""
+        if deck is None:
+            started = svc.sync.start_background(trigger="mcp")
+            return {"started": started,
+                    "message": "Synchronisation lancée." if started else "Une synchronisation est déjà en cours."}
+        source = await q(library._resolve_source, deck)
+        if not source:
+            return {"started": False, "message": f"Aucun deck ou classeur synchronisé ne correspond à « {deck} » "
+                                                 "(voir list_sources)."}
+        svc.sync.start_background([source["id"]], trigger="mcp")
+        name = source["name"] or source["url"]
+        return {"started": True, "source_id": source["id"],
+                "message": f"Synchronisation de « {name} » lancée"
+                           + (" (après celle en cours)." if svc.sync.running else ".")}
 
     @server.custom_route("/healthz", methods=["GET"])
     async def healthz(_: Request) -> JSONResponse:

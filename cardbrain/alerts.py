@@ -140,6 +140,97 @@ def evaluate(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return created
 
 
+# --- cards that become free for a deck or a draft ----------------------------------------------------
+
+def free_copies(conn: sqlite3.Connection, sources: set[int] | None = None) -> dict[str, int]:
+    """oracle_id -> copies sitting free in boxes/binders (no deck took them), only in `sources` when given."""
+    out: dict[str, int] = {}
+    for r in conn.execute(
+            "SELECT c.oracle_id, e.source_id, SUM(e.copies_here) AS n FROM entries e "
+            "JOIN cards c ON c.scryfall_id = e.scryfall_id JOIN sources s ON s.id = e.source_id "
+            "WHERE s.kind = 'list' AND e.copies_here > 0 AND c.oracle_id IS NOT NULL "
+            "GROUP BY c.oracle_id, e.source_id"):
+        if sources is None or r["source_id"] in sources:
+            out[r["oracle_id"]] = out.get(r["oracle_id"], 0) + r["n"]
+    return out
+
+
+def _card_list(names: list[str], limit: int = 4) -> str:
+    shown = ", ".join(names[:limit])
+    return shown + (f" et {len(names) - limit} autre(s)" if len(names) > limit else "")
+
+
+def newly_free_for_decks(conn: sqlite3.Connection, free_before: dict[str, int],
+                         known_sources: set[int]) -> list[dict[str, Any]]:
+    """After a sync: a card had no free copy in the boxes/binders and now has one (bought, or taken out of another
+    deck), and a deck still misses it (slot not taken from the collection) or a draft lists it. One notification
+    per deck/draft. Only the sources synced before this run count: a binder just added or discovered brings its
+    whole content at once, which is no news."""
+    from .analysis import parse_decklist
+
+    if not known_sources:
+        return []
+    now_free = free_copies(conn, known_sources)
+    new = sorted(o for o, n in now_free.items() if n > 0 and not free_before.get(o))
+    if not new:
+        return []
+    cards: dict[str, dict[str, Any]] = {}
+    for i in range(0, len(new), 400):
+        batch = new[i:i + 400]
+        for r in conn.execute(
+                "SELECT c.oracle_id, c.name, o.name_fr, COALESCE(s.name, 'classeur') AS binder FROM entries e "
+                "JOIN cards c ON c.scryfall_id = e.scryfall_id JOIN sources s ON s.id = e.source_id "
+                "LEFT JOIN oracle_cards o ON o.oracle_id = c.oracle_id "
+                "WHERE s.kind = 'list' AND e.copies_here > 0 AND c.type_line NOT LIKE '%Basic%' "
+                f"AND c.oracle_id IN ({', '.join('?' * len(batch))}) ORDER BY s.name", batch):
+            card = cards.setdefault(r["oracle_id"], {"name": r["name"], "label": r["name_fr"] or r["name"],
+                                                     "binders": []})
+            if r["binder"] not in card["binders"]:
+                card["binders"].append(r["binder"])
+    if not cards:
+        return []
+
+    wanted: dict[tuple[str, int], dict[str, Any]] = {}  # (kind, id) -> {"name", "url", "cards": [oracle_id]}
+    ids = sorted(cards)
+    for r in conn.execute(
+            "SELECT s.id, COALESCE(s.name, s.url) AS name, c.oracle_id FROM entries e "
+            "JOIN cards c ON c.scryfall_id = e.scryfall_id JOIN sources s ON s.id = e.source_id "
+            f"WHERE s.kind = 'deck' AND e.board != 'maybeboard' AND c.oracle_id IN ({', '.join('?' * len(ids))}) "
+            "GROUP BY s.id, c.oracle_id HAVING SUM(e.quantity - MIN(e.quantity, COALESCE(e.copies_here, 0))) > 0",
+            ids):
+        target = wanted.setdefault(("deck", r["id"]), {"name": r["name"], "url": f"/sources/{r['id']}", "cards": []})
+        target["cards"].append(r["oracle_id"])
+
+    by_name: dict[str, str] = {}
+    for oid, card in cards.items():
+        for name in (card["name"], card["name"].split(" // ")[0], card["label"]):
+            by_name[name.casefold()] = oid
+    synced = {r["url"] for r in conn.execute("SELECT url FROM sources")}
+    for d in conn.execute("SELECT id, name, commander, decklist, mythic_url FROM drafts"):
+        if d["mythic_url"] and d["mythic_url"].rstrip("/") in synced:
+            continue  # it is a synced deck now: the deck itself says what it misses
+        names = [name for _, name, board in parse_decklist(d["decklist"]) if board != "maybeboard"]
+        found = {by_name[n.casefold()] for n in names + [d["commander"] or ""] if n.casefold() in by_name}
+        if found:
+            wanted[("draft", d["id"])] = {"name": d["name"], "url": f"/drafts/{d['id']}", "cards": sorted(found)}
+
+    created: list[dict[str, Any]] = []
+    for (kind, _), target in sorted(wanted.items(), key=lambda kv: kv[1]["name"].casefold()):
+        found = sorted(target["cards"], key=lambda o: cards[o]["label"].casefold())
+        labels = [cards[o]["label"] for o in found]
+        if len(found) == 1:
+            title = f"{labels[0]} est libre pour {target['name']}"
+        else:
+            title = f"{target['name']} : {len(found)} cartes manquantes sont libres"
+        where = _card_list([f"{cards[o]['label']} ({', '.join(cards[o]['binders'])})" for o in found])
+        hint = ("Sur la page du deck : « Prendre les cartes dans mes classeurs »." if kind == "deck"
+                else "Elles sont dans ta collection, prêtes pour ce brouillon.")
+        n = notify(conn, "deck", title, f"Dans tes classeurs : {where}. {hint}", target["url"])
+        if n:
+            created.append(n)
+    return created
+
+
 # --- Web Push ------------------------------------------------------------------------------------
 
 class Push:
