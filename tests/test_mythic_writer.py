@@ -146,13 +146,15 @@ async def test_update_deck_in_place_keeps_cards_in_the_collection(writer):
     steps = ["remove" if "/cards/remove" in c[1] else "import" if "/cards" in c[1] else "link" for c in calls]
     assert steps == ["remove"] * 4 + ["import", "link"]
     assert not any(c[0] == "DELETE" for c in fake_mythic.STATE["calls"])  # the deck itself is never deleted
+    assert not any("/test/view-details" in c[1] for c in fake_mythic.STATE["calls"])  # no stray click on a tile
 
 
 async def test_update_deck_never_removes_another_card(writer):
-    """2026-12-13, live: the deck page shows overlapping image stacks and removing Thriving Heath removed the Phyrexian
-    Tower drawn over it. Here every card row is partly covered by the next one, and Mythic's menu may act on another
-    card: the removal request is checked against the card's own list_card_ids (from the page's read of the deck) and
-    blocked otherwise; a dialog naming another card is cancelled. Nothing else leaves the deck."""
+    """2026-12-13, live: the deck page shows image stacks where only the last tile (and the one brought to the front)
+    has a ⋮, and removing Thriving Heath removed Phyrexian Tower, the last tile of its stack. Goblin Guide sits inside
+    the stack here: its own tile is brought to the front first. And if Mythic's menu still acted on another card, the
+    removal request is checked against the card's own list_card_ids (from the page's read of the deck) and blocked;
+    a dialog naming another card is cancelled. Nothing else leaves the deck."""
     await writer.import_session(SESSION)
     result = await writer.update_deck("https://mythic.tools/user/5V7gN6/deck/newdeck", [
         {"name": "Goblin Guide", "board": "main", "quantity": 1}], "", link_collection=False)

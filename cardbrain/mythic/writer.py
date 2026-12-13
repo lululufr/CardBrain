@@ -116,9 +116,14 @@ FIND_ROW_JS = """([names, board, titles]) => {
     const text = (el.tagName === 'IMG' ? el.getAttribute('alt') || '' : el.textContent || '').trim().toLowerCase();
     if (!wanted.has(text)) continue;
     if (el.tagName !== 'IMG' && [...el.children].some(c => (c.textContent || '').trim().toLowerCase() === text)) continue;
-    let row = el.parentElement;
-    while (row && row !== document.body && !row.querySelector('button[title="Actions"]')) row = row.parentElement;
-    if (!row || row === document.body || row.querySelectorAll('button[title="Actions"]').length !== 1) continue;
+    // Image stacks: the card's own tile, whether or not its ⋮ is shown (only the last tile of a stack and the one
+    // brought to the front have one). List view: the closest block holding exactly one ⋮.
+    let row = el.closest('.deck-card-stack-item');
+    if (!row) {
+      row = el.parentElement;
+      while (row && row !== document.body && !row.querySelector('button[title="Actions"]')) row = row.parentElement;
+      if (!row || row === document.body || row.querySelectorAll('button[title="Actions"]').length !== 1) continue;
+    }
     if (!rows.includes(row) && boardOf(row) === board) rows.push(row);
   }
   if (rows.length) rows[0].setAttribute('data-cardbrain-row', '1');
@@ -589,10 +594,11 @@ class MythicWriter:
         "Delete Card" dialog (quantity, and "Restore cards into collection…" for a linked copy, which must stay
         checked: unchecked, Mythic deletes the copy from the collection).
 
-        The deck page may show cards as overlapping image stacks: a click at a card's position can land on the card
-        drawn over it (2026-12-13: removing Thriving Heath removed the Phyrexian Tower on top of it). So the buttons
-        are clicked without the pointer, and the removal request is only let through if every list_card_id it names
-        belongs to this card, as the deck page's own read of the deck lists them; anything else is blocked."""
+        The deck page may show cards as overlapping image stacks, where only the stack's last tile and the tile
+        brought to the front have a ⋮ (2026-12-13: removing Thriving Heath removed Phyrexian Tower, the last tile of
+        its stack). So the card's own tile is brought to the front first, buttons are clicked without the pointer,
+        and the removal request is only let through if every list_card_id it names belongs to this card, as the
+        deck page's own read of the deck lists them; anything else is blocked."""
         board = "main" if (item.get("board") or "main") == "commander" else item.get("board") or "main"
         for _ in range(40):  # the deck page reads the deck right after loading
             if "cards" in read:
@@ -607,7 +613,18 @@ class MythicWriter:
             raise MythicError("carte introuvable dans le deck lu sur Mythic Tools")
         shown = sorted({n for names, _ in mine for n in names} | wanted)
         guard.allow({i for _, ids in mine for i in ids})
-        row = await self._card_row(page, {**item, "names": [*(item.get("names") or []), *shown]})
+        target = {**item, "names": [*(item.get("names") or []), *shown]}
+        row = await self._card_row(page, target)
+        if not await row.locator("button[title='Actions']").count():
+            # A tile inside an image stack has no ⋮ of its own: a click brings it to the front (Mythic's stack), then
+            # its ⋮ appears. 2026-12-13: without this, the ⋮ found was the one of the stack's last card.
+            await row.dispatch_event("click")
+            await page.wait_for_timeout(300)
+            row = await self._card_row(page, target)
+            try:
+                await row.locator("button[title='Actions']").first.wait_for(state="attached", timeout=4000)
+            except PlaywrightTimeout as exc:
+                raise MythicError("menu ⋮ de la carte introuvable sur la page du deck") from exc
         responses: list = []
 
         def on_response(r) -> None:

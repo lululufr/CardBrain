@@ -13,9 +13,12 @@ Removing a card follows the real app's code too (read 2026-12-13): each card row
 DeleteCardModal (role=dialog, quantity input, "Restore cards into collection…" checkbox checked by default in a
 deck, Delete), an unlinked single copy is removed at once; POST /user/lists/{id}/cards/remove[?keep_cards=true].
 The Sideboard is a folded section under the main deck (h3 header in a button), its rows rendered once opened.
-Like the real image stacks, each card row is partly drawn over by the next one: its ⋮ sits under the next card, so a
-click at its position reaches the wrong card. The page reads the deck (GET /user/{uid}/deck/{id}, lists with
-list_card_ids) as the real one does; STATE["mis_target"] makes Remove act on the next card, as seen on 2026-12-13.
+The main deck is shown as the real image stack (ListCardsDisplay, read 2026-12-13): tiles .deck-card-stack-item drawn
+30 px apart, each over the previous one; only the last tile and the tile brought to the front by a click have a ⋮;
+a click on the front tile (or on the last one when none is in front) opens the card details instead (recorded as
+GET /test/view-details). The Sideboard is a plain list, a ⋮ per row. The page reads the deck (GET
+/user/{uid}/deck/{id}, lists with list_card_ids) as the real one does; STATE["mis_target"] makes Remove act on the
+next card.
 
 Taking cards from the collection follows FetchCardsFromCollectionModal (read 2026-12-13): deck ⋮ → "Collection
 Status" → approach radios (collection_based…) and "Include sideboard" → Next → two selects (owned cards:
@@ -126,14 +129,28 @@ const MIS = /*MIS*/false;
 api('GET', '/user/439724/deck/2103999?group=type&ignore_basic_lands=true&order_by=name');
 let sideOpen = false;
 const ids = (i) => Array.from({length: deck[i][2]}, (_, k) => 1000 + i * 10 + k);
+let front = null;
+const PRINTED = /*PRINTED*/{};
+const kebabBtn = '<div><button type="button" title="Actions" class="actions"><svg class="svg-inline--fa fa-ellipsis-vertical"></svg></button></div>';
 function render() {
   const row = (c, i) => c[2] > 0 ? `<div class="row group" data-i="${i}"><div class="flex"><span>${c[0]}</span>` +
-    (c[2] > 1 ? `<span>×${c[2]}</span>` : '') + `</div><div><button type="button" title="Actions" class="actions">` +
-    `<svg class="svg-inline--fa fa-ellipsis-vertical"></svg></button></div></div>` : '';
-  cards.innerHTML = deck.map((c, i) => c[1] === 'main' ? row(c, i) : '').join('');
-  document.querySelectorAll('.row').forEach((r, k) => { r.style.zIndex = k + 1; });
+    (c[2] > 1 ? `<span>×${c[2]}</span>` : '') + `</div>${kebabBtn}</div>` : '';
+  const mains = deck.map((c, i) => [c, i]).filter(([c]) => c[1] === 'main' && c[2] > 0);
+  cards.innerHTML = mains.map(([c, i], k) => {
+    const last = k === mains.length - 1;
+    return `<div class="row deck-card-stack-item group ${front === i ? 'in-front' : 'stacked'}" data-i="${i}" data-last="${last}" ` +
+      `style="z-index: ${front === i ? 1000 : k + 1}"><div class="card-image-container"><span>${c[0]}</span>` +
+      `<img alt="${PRINTED[c[0]] || c[0]}">` + (c[2] > 1 ? `<div>${c[2]}</div>` : '') + '</div>' +
+      (front === i || last ? kebabBtn : '') + '</div>';
+  }).join('');
+  for (const it of cards.querySelectorAll('.deck-card-stack-item')) it.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const i = +it.dataset.i;
+    if (front === i || (front === null && it.dataset.last === 'true')) { api('GET', '/test/view-details?card=' + encodeURIComponent(deck[i][0])); return; }
+    front = i; render();
+  });
   sidecards.innerHTML = sideOpen ? deck.map((c, i) => c[1] === 'sideboard' ? row(c, i) : '').join('') : '';
-  for (const b of document.querySelectorAll('button.actions')) b.addEventListener('click', (ev) => openMenu(+b.closest('.row').dataset.i));
+  for (const b of document.querySelectorAll('button.actions')) b.addEventListener('click', (ev) => { ev.stopPropagation(); openMenu(+b.closest('.row').dataset.i); });
   for (const r of document.querySelectorAll('#cards .row')) r.addEventListener('mouseenter', () => hoverRow(r));
 }
 sidehead.addEventListener('click', () => { sideOpen = !sideOpen; render(); });
@@ -199,7 +216,7 @@ async function removeCard(i) {
   const [name, , copies, linked] = deck[i];
   if (!(linked || copies > 1)) {  // an unlinked single copy goes at once
     await api('POST', '/user/lists/42/cards/remove?limit=50', {cards: ids(i).map(id => ({list_card_id: id}))});
-    deck[i][2] = 0; render(); return;
+    deck[i][2] = 0; front = null; render(); return;
   }
   // DeleteCardModal, only in the page while open; "Restore…" shown for a linked copy, checked in a deck
   const box = document.createElement('div');
@@ -215,7 +232,7 @@ async function removeCard(i) {
     const keep = linked && box.querySelector('input[type=checkbox]').checked;
     await api('POST', '/user/lists/42/cards/remove?limit=50' + (keep ? '&keep_cards=true' : ''),
               {cards: ids(i).slice(0, n).map(id => ({list_card_id: id}))});
-    deck[i][2] -= n; box.remove(); render();
+    deck[i][2] -= n; front = null; box.remove(); render();
   });
 }
 kebab.addEventListener('click', () => menu.hidden = false);
@@ -282,7 +299,7 @@ async def install(ctx) -> None:
         body = PAGES.get(path) or (DECK if re.match(r"^/user/[^/]+/deck/[^/]+$", path) else None)
         if body is DECK:
             body = body.replace("/*DECK*/[]", json.dumps([list(c) for c in DECK_CARDS])).replace(
-                "/*MIS*/false", json.dumps(bool(STATE.get("mis_target"))))
+                "/*MIS*/false", json.dumps(bool(STATE.get("mis_target")))).replace("/*PRINTED*/{}", json.dumps(PRINTED))
         if body is None:
             await route.fulfill(status=404, body="not found")
         else:
