@@ -2,7 +2,7 @@
 
 Mythic Tools signs its web API calls client-side (its official API needs a key granted by its team), so
 CardBrain does not call that API directly: it opens mythic.tools in a headless browser logged in as the user
-and clicks through the same screens a person would (create deck → import list → update to match collection…).
+and clicks through the same screens a person would (create deck → import list → Collection Status…).
 The site signs its own requests.
 
 The session comes from the user's browser (Firebase auth record exported with a bookmarklet) and lives
@@ -57,8 +57,9 @@ class ImportResult:
 
 # Global lists Mythic creates for every user that do not hold owned cards.
 NOT_OWNED_LISTS = {"wants", "recent", "wishlist"}
-MATCH = re.compile(r"^\s*Update to Match Collection\s*$")
-# The deck's own ⋮ menu (Import, Update to Match Collection, Delete…). Every card row of the deck page has a ⋮ too,
+COLLECTION_STATUS = re.compile(r"^\s*Collection Status\s*$")
+LINK_PUT = re.compile(r"/user/lists/\d+/collection(\?|$)")
+# The deck's own ⋮ menu (Import, Collection Status, Delete…). Every card row of the deck page has a ⋮ too,
 # titled "Actions" (component DeckCardEllipsisMenu): never take one of those for the deck menu.
 DECK_MENU = "button:has(svg.fa-ellipsis-vertical):not([title='Actions'])"
 REMOVE = re.compile(r"^\s*Remove\s*$")
@@ -646,29 +647,57 @@ class MythicWriter:
             return {"linked_to_collection": False, "error": f"{type(exc).__name__} : {_first_line(exc)}"}
 
     async def _link_collection(self, page: Page) -> dict[str, Any]:
-        """⋮ → Update to Match Collection: Mythic links every card of the deck that is not linked yet to a free
-        copy from the user's boxes/binders (any printing), so the card leaves the binder for this deck."""
+        """Deck ⋮ → Collection Status (Mythic's FetchCardsFromCollectionModal) → "Apply actions based on collection",
+        owned cards: "Fetch any printing", others: "Do nothing", Sideboard included. Every card of the deck not taken
+        from the collection yet takes a free copy from the user's boxes/binders (same printing first, else another),
+        which leaves its binder for this deck; cards with no free copy are left as they are (copies sitting in other
+        decks are never taken). PUT /user/lists/{id}/collection per board.
+
+        Not "Update to Match Collection": checked on the real site (2026-12-13), it only switches the deck's printings
+        to ones the user owns and links nothing."""
         await page.locator(DECK_MENU).first.click()
         try:
-            await page.locator("button").filter(has_text=MATCH).first.click(timeout=10000)
+            await page.locator("button").filter(has_text=COLLECTION_STATUS).first.click(timeout=10000)
         except PlaywrightTimeout as exc:
-            raise MythicError("Action « Update to Match Collection » introuvable dans Mythic Tools.") from exc
-        modal = page.locator("div:has(> h3:text-is('Update Deck to Match Collection'))").last
-        async with page.expect_response(
-            lambda r: re.search(r"/user/lists/\d+/collection/update", r.url) is not None and r.request.method == "PUT"
-        ) as info:
-            await modal.locator("button").filter(has_text=MATCH).last.click()
-        resp = await info.value
-        if not resp.ok:
-            raise MythicError(f"Mythic Tools a refusé la liaison à la collection (HTTP {resp.status}).")
-        pull_list = None
+            raise MythicError("Action « Collection Status » introuvable dans le menu du deck Mythic Tools.") from exc
+        modal = page.locator("[role=dialog][aria-labelledby=fetch-cards-modal-title]").first
+        await modal.wait_for(state="visible", timeout=10000)
+        await modal.locator("label").filter(has=page.locator("input[type=radio][value=collection_based]")).first.click()
+        sideboard = modal.locator("label").filter(has_text=re.compile(r"Include sideboard", re.I))
+        if await sideboard.count():
+            box = sideboard.first.locator("input[type=checkbox]")
+            if not await box.is_checked():
+                await box.check()
+        await modal.locator("button:not([disabled])").filter(has_text=re.compile(r"^\s*Next\s*$")).first.click()
+        selects = modal.locator("select")
+        await selects.nth(1).wait_for(timeout=10000)
+        await selects.nth(0).select_option("fetch_any_printing")
+        await selects.nth(1).select_option("keep_unowned")
+        responses: list = []
+
+        def on_response(r) -> None:
+            if r.request.method == "PUT" and LINK_PUT.search(r.url):
+                responses.append(r)
+
+        page.on("response", on_response)
         try:
-            data = await resp.json()
-            file = data.get("file") or (data.get("lists") or {}).get("file") or (data.get("list") or {}).get("file")
-            pull_list = file.get("url") if isinstance(file, dict) else None
-        except Exception:
-            pass
-        return {"linked_to_collection": True, "pull_list_url": pull_list}
+            await modal.locator("button:not([disabled])").filter(has_text=re.compile(r"^\s*Apply\s*$")).first.click()
+            try:  # Mythic closes the dialog once every board is done (it stays open on an error)
+                await modal.wait_for(state="hidden", timeout=max(self.timeout, 90000))
+            except PlaywrightTimeout as exc:
+                raise MythicError("« Collection Status » n'a pas abouti dans Mythic Tools (fenêtre restée ouverte).") from exc
+        finally:
+            page.remove_listener("response", on_response)
+        refused = [r for r in responses if not r.ok]
+        if refused:
+            raise MythicError(f"Mythic Tools a refusé la prise dans les classeurs (HTTP {refused[0].status}).")
+        taken = 0
+        for r in responses:
+            try:
+                taken += len((r.request.post_data_json or {}).get("cards") or [])
+            except Exception:
+                pass
+        return {"linked_to_collection": True, "cards_taken": taken}
 
     async def delete_deck(self, deck_url: str, expected_name: str | None = None) -> dict[str, Any]:
         """Delete a deck, its linked cards going back to their boxes/binders. With `expected_name`, the deck page

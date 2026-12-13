@@ -599,9 +599,9 @@ def build_admin_app(svc: Services) -> FastAPI:
             result = await svc.mythic.link_collection(str(source_id))
         except MythicError as exc:
             return back(target, err=str(exc))
-        msg = "Cartes prises dans tes classeurs (exemplaires libres) : synchronisation en cours."
-        if result.get("pull_list_url"):
-            msg += " Liste des cartes à sortir des classeurs disponible dans Mythic."
+        taken = result.get("cards_taken")
+        msg = (f"{taken} carte(s) prise(s) dans tes classeurs" if taken is not None else
+               "Cartes prises dans tes classeurs") + " (exemplaires libres) : synchronisation en cours."
         return back(target, ok=msg)
 
     @app.post("/discover", dependencies=[Depends(check_csrf)])

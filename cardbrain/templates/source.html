@@ -41,13 +41,13 @@
     {% endfor %}
   </div>
   {% if can_write and (marks.get("exact_match") or marks.get("alt_version")) %}
-  <form method="post" action="/sources/{{ src.id }}/link" class="mt10" data-confirm="Prendre dans tes classeurs les cartes libres qui manquent à ce deck (Update to Match Collection dans Mythic) ?">
+  <form method="post" action="/sources/{{ src.id }}/link" class="mt10" data-confirm="Prendre dans tes classeurs les cartes libres qui manquent à ce deck (« Collection Status » dans Mythic) ?">
     <input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary small">Prendre les cartes dans mes classeurs</button></form>
   {% endif %}
   {% elif linked and linked.total %}
   <p class="small mt10">Relié à la collection : <strong class="{{ 'up' if linked.linked >= linked.total }}">{{ linked.linked }}/{{ linked.total }}</strong> cartes
     {% if can_write and linked.linked < linked.total %}
-    <form method="post" action="/sources/{{ src.id }}/link" class="inline" data-confirm="Prendre dans tes classeurs les cartes libres qui manquent à ce deck (Update to Match Collection dans Mythic) ?">
+    <form method="post" action="/sources/{{ src.id }}/link" class="inline" data-confirm="Prendre dans tes classeurs les cartes libres qui manquent à ce deck (« Collection Status » dans Mythic) ?">
       <input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary small">Prendre les cartes dans mes classeurs</button></form>
     {% endif %}</p>
   {% endif %}

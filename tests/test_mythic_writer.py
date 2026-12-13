@@ -56,10 +56,15 @@ async def test_session_import_status_create_add_delete(writer):
     assert deck_call[2]["commander"] == "Jace, Multiverse Architect" and deck_call[2]["privacy"] == {"type": "unlisted"}
     assert deck_call[2]["formatid"] == 6
 
-    # every new deck takes its cards from the collection (Update to Match Collection)
-    assert created["collection"] == {"linked_to_collection": True,
-                                     "pull_list_url": "https://files.example/deck-cards-summary.txt"}
-    assert any(c[0] == "PUT" and "/collection/update" in c[1] for c in calls)
+    # every new deck takes its cards from the collection: deck ⋮ → Collection Status → free copies of the binders,
+    # sideboard included, nothing added to the collection for the cards not owned; never "Update to Match Collection"
+    # (on the real site it only changes printings)
+    assert created["collection"] == {"linked_to_collection": True, "cards_taken": 4}
+    links = [c for c in calls if c[0] == "PUT" and "/collection?" in c[1]]
+    assert [c[1].split("?")[0] for c in links] == ["/user/lists/42/collection", "/user/lists/43/collection"]
+    assert [(x["old"]["list_card_id"], x["new"]["list_card_id"]) for x in links[0][2]["cards"]] == [
+        (1010, 5101), (1020, 5201), (1021, 5202)]
+    assert not any("/collection/update" in c[1] or "/cards/edit" in c[1] for c in calls)
 
     added = await writer.add_cards(created["url"], "2 Island")
     assert added["added"] == 1 and added["collection"]["linked_to_collection"]
@@ -179,10 +184,10 @@ class FakeWriter:
         code = "abc123" if len(self.created) == 1 else f"new{len(self.created)}"
         return {"url": f"https://mythic.tools/user/5V7gN6/deck/{code}", "deck_id": 1, "name": kw["name"],
                 "privacy": kw["privacy"], "added": 3, "failed_cards": [],
-                "collection": {"linked_to_collection": True, "pull_list_url": None}}
+                "collection": {"linked_to_collection": True, "cards_taken": 1}}
 
     async def link_collection(self, url):
-        return {"url": url, "linked_to_collection": True, "pull_list_url": None}
+        return {"url": url, "linked_to_collection": True, "cards_taken": 1}
 
     async def discover(self):
         from cardbrain.mythic.writer import parse_discovery
@@ -201,7 +206,7 @@ class FakeWriter:
         return {"url": url, "removed": [{"name": r["name"], "board": r["board"], "quantity": r["quantity"],
                                          "back_in_collection": r["quantity"]} for r in removals],
                 "failed_removals": [], "added": cards_text.count("\n") + 1 if cards_text else 0,
-                "failed_cards": [], "collection": {"linked_to_collection": True, "pull_list_url": None}}
+                "failed_cards": [], "collection": {"linked_to_collection": True, "cards_taken": 1}}
 
     async def delete_deck(self, url, expected_name=None):
         self.deleted.append(url)

@@ -13,6 +13,12 @@ Removing a card follows the real app's code too (read 2026-12-13): each card row
 DeleteCardModal (role=dialog, quantity input, "Restore cards into collection…" checkbox checked by default in a
 deck, Delete), an unlinked single copy is removed at once; POST /user/lists/{id}/cards/remove[?keep_cards=true].
 The Sideboard is a folded section under the main deck (h3 header in a button), its rows rendered once opened.
+
+Taking cards from the collection follows FetchCardsFromCollectionModal (read 2026-12-13): deck ⋮ → "Collection
+Status" → approach radios (collection_based…) and "Include sideboard" → Next → two selects (owned cards:
+fetch_any_printing…, others: keep_unowned…) → Apply → PUT /user/lists/{id}/collection {cards: [{old, new}]} per board
+for cards not linked yet that have a free copy, then the dialog closes. "Update to Match Collection" is there too but
+only changes printings on the real site: the writer must not use it.
 """
 
 from __future__ import annotations
@@ -70,7 +76,8 @@ DECK = """<!doctype html><html><head><title>Test CardBrain | Mythic Tools</title
 <div id="side"><button type="button" id="sidehead"><div><h3>Sideboard</h3></div><span>v</span></button><div id="sidecards"></div></div>
 <button id="kebab" type="button"><svg class="svg-inline--fa fa-ellipsis-vertical text-lg"></svg></button>
 <div id="menu" hidden><button type="button">Edit</button><button type="button" id="imp">Import</button>
-  <button type="button" id="match">Update to Match Collection</button><button type="button" id="del">Delete</button></div>
+  <button type="button" id="match">Update to Match Collection</button><button type="button" id="cstatus"><svg></svg><span>Collection Status</span></button>
+  <button type="button" id="del">Delete</button></div>
 <div id="matchbox" hidden><div><h3>Update Deck to Match Collection</h3><p>This will update all cards…</p>
   <div><button type="button">Cancel</button><button type="button" id="match2"> Update to Match Collection</button></div></div></div>
 <div id="dialog" hidden><textarea></textarea><button type="button" id="prev">Import Preview</button>
@@ -104,6 +111,55 @@ function render() {
   for (const r of document.querySelectorAll('#cards .row')) r.addEventListener('mouseenter', () => hoverRow(r));
 }
 sidehead.addEventListener('click', () => { sideOpen = !sideOpen; render(); });
+// Free copies in the binder (list 7999877): [list_id, list_card_id]. Main deck = list 42, sideboard = list 43.
+const freeCopies = {'Goblin Guide': [[7999877, 5101]], 'Island': [[7999877, 5201], [7999877, 5202]],
+                    'Sol Ring': [[7999877, 5301]]};
+cstatus.addEventListener('click', () => { menu.hidden = true; openFetch(); });
+function openFetch() {
+  const box = document.createElement('div');
+  box.innerHTML = `<div role="dialog" aria-modal="true" aria-labelledby="fetch-cards-modal-title">
+    <h2 id="fetch-cards-modal-title">Collection Status</h2><div class="body"></div>
+    <div><button type="button" class="cancel">Cancel</button><button type="button" class="next" disabled>Next</button>
+    <button type="button" class="apply" hidden disabled>Apply</button></div></div>`;
+  document.body.appendChild(box);
+  const body = box.querySelector('.body'), next = box.querySelector('.next'), apply = box.querySelector('.apply');
+  body.innerHTML = ['same_action', 'collection_based', 'return_to_collection', 'clear_proxy'].map(v =>
+    `<label><input type="radio" name="approach" value="${v}" style="opacity:0;position:absolute"><div>${v}</div></label>`).join('') +
+    '<label><input type="checkbox" class="side"> Include sideboard</label><label><input type="checkbox" class="maybe"> Include maybeboard</label>';
+  let approach = '', side = false;
+  for (const r of body.querySelectorAll('input[type=radio]')) r.addEventListener('change', () => { approach = r.value; next.disabled = false; });
+  body.querySelector('.side').addEventListener('change', (e) => { side = e.target.checked; });
+  box.querySelector('.cancel').addEventListener('click', () => box.remove());
+  next.addEventListener('click', () => {
+    if (approach !== 'collection_based') return;
+    body.innerHTML = `<h3>For cards that I own:</h3><select class="own"><option value="">Select an action</option>
+      <option value="add_new_card">Add a completely new card</option><option value="fetch_exact_printing">Fetch only cards with the exact printing</option>
+      <option value="fetch_any_printing">Fetch any printing</option><option value="do_nothing">Do nothing</option></select>
+      <h3>For cards that I don't own:</h3><select class="unowned"><option value="">Select an action</option>
+      <option value="add_to_deck">Add the card to my collection</option><option value="create_proxy">Create a proxy instead</option>
+      <option value="keep_unowned">Do nothing</option></select>`;
+    next.hidden = true; apply.hidden = false;
+    const own = body.querySelector('.own'), unowned = body.querySelector('.unowned');
+    const ready = () => { apply.disabled = !(own.value && unowned.value); };
+    own.addEventListener('change', ready); unowned.addEventListener('change', ready);
+    apply.addEventListener('click', async () => {
+      window.fetchChoice = [own.value, unowned.value, side];
+      for (const [board, listId] of [['main', 42], ['sideboard', 43]]) {
+        if (board === 'sideboard' && !side) continue;
+        const cards = [];
+        deck.forEach((c, i) => {
+          if (c[1] !== board || c[3] || !c[2] || own.value !== 'fetch_any_printing') return;
+          const taken = ids(i).map(id => [id, (freeCopies[c[0]] || []).shift()]).filter(([, copy]) => copy);
+          for (const [id, copy] of taken) cards.push({old: {list_id: listId, list_card_id: id}, new: {list_id: copy[0], list_card_id: copy[1]}});
+          if (taken.length) c[3] = true;
+        });
+        if (cards.length) await api('PUT', `/user/lists/${listId}/collection?limit=50`, {cards});
+        if (unowned.value === 'add_to_deck') await api('PUT', `/user/lists/${listId}/cards/edit`, {cards: []});
+      }
+      box.remove(); render();
+    });
+  });
+}
 function openMenu(i) {
   document.querySelector('.deck-card-ellipsis-menu')?.remove();
   const m = document.createElement('div');

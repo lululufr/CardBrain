@@ -157,8 +157,8 @@ def unlinked_cards(conn: sqlite3.Connection, source_id: int) -> list[tuple[str, 
 # --- Mythic collection markers --------------------------------------------------------------------------
 
 _STATUS_ACTIONS = {
-    "exact_match": "mythic_link_collection relie d'un coup ces cartes aux exemplaires libres de tes classeurs "
-                   "(« Update to Match Collection »).",
+    "exact_match": "mythic_link_collection prend d'un coup ces cartes dans tes classeurs (exemplaires libres, "
+                   "« Collection Status » de Mythic).",
     "alt_version": "mythic_link_collection les relie aussi (n'importe quelle impression libre).",
     "in_deck_only": "mythic_take_from_decks les prend dans l'autre deck, seulement si l'utilisateur le demande "
                     "(l'autre deck les garde marquées non possédées).",

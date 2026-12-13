@@ -338,7 +338,7 @@ class MythicOps:
         elif (result.get("collection") or {}).get("linked_to_collection") is False:
             result["warning"] = ("Deck écrit, mais la liaison avec la collection a échoué "
                                  f"({result['collection'].get('error') or 'raison inconnue'}) : relance-la "
-                                 "(mythic_link_collection) ou fais « Update to Match Collection » dans Mythic.")
+                                 "(mythic_link_collection) ou, dans Mythic, ⋮ → Collection Status → Apply actions based on collection.")
 
     # --- change a deck to match a draft (removals included) ---------------------------------------------
 

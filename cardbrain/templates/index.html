@@ -93,7 +93,7 @@
     {{ thumb(images.get(s.id), s.colors, s.name) }}
     <a class="minw0" href="/sources/{{ s.id }}">{{ source_text(s, t) }}</a>
     <span class="right">
-      <form method="post" action="/sources/{{ s.id }}/link" data-confirm="Prendre dans tes classeurs les {{ t.take }} cartes libres qui manquent à « {{ s.name }} » (Update to Match Collection dans Mythic) ?">
+      <form method="post" action="/sources/{{ s.id }}/link" data-confirm="Prendre dans tes classeurs les {{ t.take }} cartes libres qui manquent à « {{ s.name }} » (« Collection Status » dans Mythic) ?">
         <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="from_page" value="home">
         <button class="secondary small" aria-label="Prendre dans mes classeurs les cartes de {{ s.name }}">Prendre</button>
       </form>

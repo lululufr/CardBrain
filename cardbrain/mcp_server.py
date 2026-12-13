@@ -604,9 +604,10 @@ def build_public_app(svc: Services) -> Starlette:
         deck: Annotated[str, Field(description="Synced deck name/id, or a Mythic Tools deck URL")],
         confirm: Annotated[bool, Field(description="False = explain only. True after the user agreed")] = False,
     ) -> dict[str, Any]:
-        """Take the cards of an existing deck from the user's collection in Mythic ("Update to Match
-        Collection"): every card of the deck not linked yet is linked to a free copy (any printing) from a
-        box/binder, which then counts as being in the deck. Cards with no free copy stay unowned (to buy)."""
+        """Take the cards of an existing deck from the user's collection in Mythic (deck menu → Collection Status
+        → apply actions based on collection): every card of the deck (sideboard included) not taken yet takes a
+        free copy from a box/binder (same printing first, else another), which leaves the binder for this deck.
+        Cards with no free copy stay unowned (to buy); copies in other decks are never taken here."""
         if not confirm:
             return {"preview": {"action": "link_collection", "deck": deck,
                                 "effect": "Les cartes du deck non reliées sont prises dans les classeurs (exemplaires libres, "
