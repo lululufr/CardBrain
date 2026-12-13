@@ -290,8 +290,11 @@ def parse_discovery(user_id: int, captured: list[tuple[str, Any]]) -> dict[str, 
                 found += 1
         top = list(payload)[:12] if isinstance(payload, dict) else f"list[{len(payload)}]"
         shapes.append({"api": url.replace(API, "").split("?")[0], "keys": top, "items": found})
+    from .links import encode_id
+
     return {"decks": sorted(decks.values(), key=lambda x: x["name"].lower()),
-            "lists": sorted(lists.values(), key=lambda x: x["name"].lower()), "responses": shapes}
+            "lists": sorted(lists.values(), key=lambda x: x["name"].lower()), "responses": shapes,
+            "user_code": encode_id(int(user_id))}
 
 
 def parse_session(raw: str) -> list[dict[str, Any]]:

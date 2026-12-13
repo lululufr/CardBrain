@@ -12,7 +12,7 @@ from .enrich import Enricher
 from .mythic.fetcher import FetchError, FetchResult
 from .mythic.links import MythicLink, parse_link
 from .mythic.parser import PayloadError, parse_deck_payload, parse_formats_payload, parse_list_payload
-from . import alerts, store
+from . import alerts, drafts, store
 
 log = logging.getLogger(__name__)
 
@@ -141,3 +141,4 @@ class SyncService:
             if formats:
                 store.save_formats(conn, formats)
             store.save_snapshot(conn, source_id, snapshot)
+            drafts.follow_mythic(conn, source_id)

@@ -423,7 +423,7 @@ def build_admin_app(svc: Services) -> FastAPI:
         except MythicError as exc:
             return back(f"/drafts/{draft_id}", err=str(exc))
         where = "remises dans leurs boîtes/classeurs" if result.get("cards_back_in_collection") else "gardées"
-        return back(f"/drafts/{draft_id}", ok=f"Deck supprimé de Mythic Tools (cartes {where}).")
+        return back("/", ok=f"Deck supprimé de Mythic Tools (cartes {where}), et de CardBrain avec son brouillon.")
 
     @app.post("/drafts/{draft_id}/mythic/update", dependencies=[Depends(check_csrf)])
     async def draft_mythic_update(draft_id: int):

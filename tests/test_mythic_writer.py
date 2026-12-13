@@ -284,8 +284,13 @@ async def test_ops_push_draft_logs_links_and_syncs(db, svc):
     # Only decks of the user's account; one CardBrain created needs no name (its journal has it).
     with pytest.raises(MythicError, match="pas dans ton compte"):
         await ops.delete_deck("https://mythic.tools/user/5V7gN6/deck/someoneelse")
-    await ops.delete_deck(result["url"])
+    done = await ops.delete_deck(result["url"])
     assert fake.deleted == [result["url"]] and fake.expected_names == ["Mon deck"]
+    # Mythic is the source of truth: the deleted deck leaves CardBrain, with its draft
+    assert done["drafts_deleted"] == ["Mon deck"]
+    with db.tx() as conn:
+        assert drafts.get(conn, d["id"]) is None
+        assert conn.execute("SELECT COUNT(*) FROM sources WHERE url = ?", (result["url"],)).fetchone()[0] == 0
 
 
 async def test_ops_partial_creation_is_logged_and_blocks_duplicates(db, svc):
@@ -591,3 +596,112 @@ async def test_admin_pages_for_collection_features(db, svc):
         assert "Deck mis à jour dans Mythic Tools" in done.text
         found = client.post("/discover", data={"csrf": csrf})
         assert "ajouté(s)" in found.text and "Classeur" in found.text
+
+
+def _deck(name: str, ident: int, payload: dict | None = None) -> dict:
+    from .conftest import deck_payload
+
+    payload = payload or deck_payload()
+    payload["deck"].update(name=name, id=ident)
+    return payload
+
+
+async def test_decks_deleted_in_mythic_leave_cardbrain_with_their_drafts(db, svc, fetcher):
+    """2026-12-13, the user: Mythic Tools is the source of truth, CardBrain must not pile up decks that are not in
+    Mythic any more (five deleted decks were still there, empty, and "Lyra" matched three decks). A deck that
+    Mythic no longer lists and that reads empty leaves CardBrain with its drafts; an archived deck (not listed,
+    still full), another user's deck and everything when Mythic's listing is unreadable stay."""
+    from cardbrain import store
+    from cardbrain.mythic.links import link_for, parse_link
+
+    from .conftest import DECK_URL
+
+    gone, archived = link_for("deck", 439724, 2100111).url, link_for("deck", 439724, 2100222).url
+    other = link_for("deck", 1234, 2100333).url  # someone else's deck, shared with a link
+    empty = _deck("Lyra débutant", 2100111)
+    for board in empty["lists"].values():
+        board.update(count=0, grouped_cards=[])
+    fetcher.payloads.update({gone: empty, archived: _deck("Archivé", 2100222), other: _deck("Ami", 2100333)})
+    with db.tx() as conn:
+        for url in (DECK_URL, gone, archived, other):
+            store.add_source(conn, parse_link(url))
+    await svc.sync.run(trigger="test")
+    with db.tx() as conn:
+        old = drafts.save(conn, name="Lyra débutant", decklist="1 Sol Ring", notes="plan")
+        drafts.link(conn, old["id"], gone)
+        loose = drafts.save(conn, name="Idée", decklist="1 Sol Ring")  # never sent to Mythic: the user decides
+    fake = FakeWriter()
+    ops = MythicOps(db, fake, svc.analyzer, svc.sync)
+
+    listed = await ops.discover()
+    assert listed["gone_from_mythic"] == ["Lyra débutant"]
+    with db.tx() as conn:
+        assert drafts.get(conn, old["id"])  # listing changes nothing
+    applied = await ops.discover(apply=True)
+    assert applied["removed_from_cardbrain"] == ["Lyra débutant"] and applied["drafts_deleted"] == ["Lyra débutant"]
+    with db.tx() as conn:
+        urls = {r["url"] for r in conn.execute("SELECT url FROM sources")}
+        assert gone not in urls and {DECK_URL, archived, other} <= urls
+        assert drafts.get(conn, old["id"]) is None and drafts.get(conn, loose["id"])
+    assert ops.journal()[0]["action"] == "discover"
+
+    # Mythic's listing unreadable (empty, or another shape): nothing is removed.
+    with db.tx() as conn:
+        store.add_source(conn, parse_link(gone))
+    real = fake.discover
+
+    async def nothing_listed():
+        return {**await real(), "decks": [], "lists": []}
+
+    fake.discover = nothing_listed
+    assert (await ops.discover(apply=True)).get("removed_from_cardbrain") is None
+    with db.tx() as conn:
+        assert conn.execute("SELECT 1 FROM sources WHERE url = ?", (gone,)).fetchone()
+
+
+async def test_a_mythic_deck_has_one_draft_that_follows_mythic(db, svc, fetcher):
+    """The draft of a deck that is in Mythic is its working copy: older drafts of the same deck are folded into it
+    (notes kept); after a sync it takes the deck's list when the deck changed in Mythic (by hand), but keeps a
+    change saved in the draft and not sent yet while Mythic is unchanged."""
+    from cardbrain import store
+    from cardbrain.mythic.links import parse_link
+
+    from .conftest import DECK_URL
+
+    with db.tx() as conn:
+        store.add_source(conn, parse_link(DECK_URL))
+        older = drafts.save(conn, name="Jace v1", decklist="1 Sol Ring", notes="Ancien plan")
+        conn.execute("UPDATE drafts SET mythic_url = ? WHERE id = ?", (DECK_URL, older["id"]))  # older code
+        d = drafts.save(conn, name="Jace", commander="Jace, Test", notes="Plan",
+                        decklist="Commander\n1 Jace, Test\nDeck\n1 Sol Ring\n2 Island\nMaybeboard\n"
+                                 "1 Expressive Iteration")
+        assert drafts.link(conn, d["id"], DECK_URL) == [older["id"]]
+        assert drafts.get(conn, older["id"]) is None
+        assert drafts.get(conn, d["id"])["notes"] == "Plan\n\nAncien plan"
+        assert [x["in_mythic"] for x in drafts.list_all(conn)] == [DECK_URL]
+
+    await svc.sync.run(trigger="test")  # same list as Mythic: nothing rewritten
+    with db.tx() as conn:
+        assert drafts.get(conn, d["id"])["previous_versions"] == 0
+        pending = "Commander\n1 Jace, Test\nDeck\n1 Sol Ring\n1 Black Lotus\n2 Island"
+        drafts.save(conn, name="Jace", commander="Jace, Test", notes="Plan", decklist=pending, draft_id=d["id"])
+    await svc.sync.run(trigger="test")  # Mythic unchanged: the change saved in the draft is kept
+    with db.tx() as conn:
+        assert drafts.get(conn, d["id"])["decklist"] == pending
+
+    with db.tx() as conn:  # a second draft of the deck left by an older version: folded into the latest one
+        stray = drafts.save(conn, name="Jace v0", decklist="1 Island", notes="Vieille note")
+        conn.execute("UPDATE drafts SET mythic_url = ?, updated_at = '2026-11-01T00:00:00+00:00' WHERE id = ?",
+                     (DECK_URL, stray["id"]))
+    changed = _deck("Jace", 2100690)  # the user removed Sol Ring by hand in Mythic
+    changed["lists"]["main"]["grouped_cards"] = [g for g in changed["lists"]["main"]["grouped_cards"]
+                                                 if g["type"] != "Artifact"]
+    fetcher.payloads[DECK_URL] = changed
+    await svc.sync.run(trigger="test")
+    with db.tx() as conn:
+        now = drafts.get(conn, d["id"])
+    assert now["decklist"] == ("Commander\n1 Jace, Test\n\nDeck\n2 Island\n\nMaybeboard\n"
+                               "1 Expressive Iteration")
+    assert now["notes"] == "Plan\n\nVieille note" and now["previous_versions"] == 2
+    with db.tx() as conn:
+        assert drafts.get(conn, stray["id"]) is None

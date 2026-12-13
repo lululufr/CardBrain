@@ -450,7 +450,10 @@ def build_public_app(svc: Services) -> Starlette:
         draft_id: Annotated[int | None, Field(description="Update this draft instead of creating one (old version kept)")] = None,
     ) -> dict[str, Any]:
         """Save a deck you built for the user as a CardBrain draft (shown in the web app with a copy button to
-        import it in Mythic Tools, and playable in the practice mode). Save every deck you propose."""
+        import it in Mythic Tools, and playable in the practice mode). Save every deck you propose.
+        Mythic Tools is the source of truth: a deck that is in Mythic has ONE draft (list_drafts: in_mythic), kept
+        in step with Mythic; to change that deck, update that draft (draft_id), never a new one. A deck the user
+        does not want in Mythic is not kept: delete its draft when they drop it."""
         try:
             return await q(drafts.save, name=name, decklist=decklist, commander=commander, notes=notes,
                            draft_id=draft_id)
@@ -459,7 +462,9 @@ def build_public_app(svc: Services) -> Starlette:
 
     @server.tool(annotations=READ_ONLY)
     async def list_drafts() -> dict[str, Any]:
-        """Decks you saved for the user (id, name, commander, size, last update)."""
+        """Drafts (id, name, commander, size, last update, in_mythic = the Mythic deck it is the working copy of,
+        or null for a deck not created in Mythic yet). Mythic Tools is the source of truth: for a deck in Mythic,
+        read the deck itself (get_deck) and change it through its draft."""
         return {"drafts": await q(drafts.list_all)}
 
     @server.tool(annotations=READ_ONLY)
@@ -643,9 +648,10 @@ def build_public_app(svc: Services) -> Starlette:
     async def mythic_discover(
         add: Annotated[bool, Field(description="False = list what is not synced yet. True = add it all to CardBrain and sync")] = False,
     ) -> dict[str, Any]:
-        """Find every deck and box/binder of the user's Mythic Tools account (private ones included) that
-        CardBrain does not sync yet. With add=true they are added and synced, and the discovery then runs every
-        day. Sources the user removed from CardBrain are not added back. Changes nothing in Mythic Tools."""
+        """Compare CardBrain with the user's Mythic Tools account (private decks included), the source of truth:
+        decks and boxes/binders not synced yet (new) and those deleted in Mythic (gone_from_mythic). With add=true
+        the new ones are added and synced, and the deleted ones leave CardBrain with their drafts; this also runs
+        every day. Sources the user removed from CardBrain are not added back. Changes nothing in Mythic Tools."""
         try:
             return await svc.mythic.discover(apply=add)
         except MythicError as exc:
@@ -659,8 +665,9 @@ def build_public_app(svc: Services) -> Starlette:
         confirm: Annotated[bool, Field(description="Must be True, after the user explicitly asked to delete this deck")] = False,
     ) -> dict[str, Any]:
         """Permanently delete a deck of the user's Mythic Tools account. Its linked cards go back to the
-        box/binder they came from; games recorded on it in Mythic are lost. Only when the user explicitly asks:
-        preview first (name, cards, games), and for a deck CardBrain did not create, confirm with its exact name."""
+        box/binder they came from; games recorded on it in Mythic are lost; it leaves CardBrain with its draft.
+        Only when the user explicitly asks: preview first (name, cards, games), and for a deck CardBrain did not
+        create, confirm with its exact name."""
         try:
             if not confirm:
                 return {"preview": await svc.mythic.preview_delete(deck),

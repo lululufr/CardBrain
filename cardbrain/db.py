@@ -361,6 +361,7 @@ MIGRATIONS = [
     ("decks", "stats", "TEXT"),
     ("decks", "games", "TEXT"),
     ("drafts", "mythic_url", "TEXT"),
+    ("drafts", "mythic_fp", "TEXT"),
     ("entries", "holdings", "TEXT"),
     ("entries", "linked", "TEXT"),
     ("entries", "linked_qty", "INTEGER"),

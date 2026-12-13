@@ -307,7 +307,7 @@ class MythicOps:
         self._log("create_deck", result["url"], self._write_status(result),
                   {"draft_id": draft_id, "decklist": draft["decklist"], **result})
         with self.db.tx() as conn:
-            conn.execute("UPDATE drafts SET mythic_url = ? WHERE id = ?", (result["url"], draft_id))
+            drafts.link(conn, draft_id, result["url"])
         moves = preview["from_other_decks"]["moves"]
         if take_from_decks and moves and not result.get("error_after_create"):
             await self._take_after_write(result, moves)
@@ -521,7 +521,7 @@ class MythicOps:
         self._log("update_deck", url, "partial" if warnings else "ok", {
             "draft_id": draft_id, "decklist": draft["decklist"], "name": preview["deck"] or draft["name"], **done})
         with self.db.tx() as conn:
-            conn.execute("UPDATE drafts SET mythic_url = ? WHERE id = ?", (url, draft_id))
+            drafts.link(conn, draft_id, url)
         self._set_setting(f"update_preview:{draft_id}", None)
         source_id = self._register_source(url)
         if source_id:
@@ -545,7 +545,7 @@ class MythicOps:
             self._log("update_deck", old_url, "error", {"step": "delete", "error": str(exc)})
             raise
         self._log("delete_deck", old_url, "ok", {**deleted, "reason": "update", "draft_id": draft_id})
-        self._forget_deck(old_url)
+        self._forget_deck(old_url, keep_drafts=True)
         try:
             result = await self.writer.create_deck(name=draft["name"], commander=preview["commander"],
                                                    privacy=preview["privacy"], cards_text=text)
@@ -558,19 +558,27 @@ class MythicOps:
         self._log("update_deck", result["url"], self._write_status(result),
                   {**details, "method": "recreate", "added": preview["added"], "removed": preview["removed"]})
         with self.db.tx() as conn:
-            conn.execute("UPDATE drafts SET mythic_url = ? WHERE id = ?", (result["url"], draft_id))
+            drafts.link(conn, draft_id, result["url"])
         self._set_setting(f"update_preview:{draft_id}", None)
         self._after_write(result)
         result.update(method="recreate", replaces=old_url, added=preview["added"], removed=preview["removed"],
                       cards_back_in_collection=deleted.get("cards_back_in_collection"))
         return result
 
-    def _forget_deck(self, url: str) -> None:
+    def _forget_deck(self, url: str, keep_drafts: bool = False) -> list[str]:
+        """The deck is no longer in Mythic Tools: it leaves CardBrain, and so do its drafts (Mythic is the source of
+        truth), unless it is being recreated for its draft. Returns the names of the drafts deleted."""
+        url = url.rstrip("/")
         with self.db.tx() as conn:
             row = conn.execute("SELECT id FROM sources WHERE url = ?", (url,)).fetchone()
             if row:
                 store.delete_source(conn, row["id"])
-            conn.execute("UPDATE drafts SET mythic_url = NULL WHERE mythic_url = ?", (url,))
+            if keep_drafts:
+                conn.execute("UPDATE drafts SET mythic_url = NULL, mythic_fp = NULL WHERE mythic_url = ?", (url,))
+                return []
+            gone = [r["name"] for r in conn.execute("SELECT name FROM drafts WHERE mythic_url = ?", (url,))]
+            conn.execute("DELETE FROM drafts WHERE mythic_url = ?", (url,))
+        return gone
 
     # --- link a deck to the collection -----------------------------------------------------------
 
@@ -603,14 +611,62 @@ class MythicOps:
         }
         if not items:
             result["warning"] = "Rien trouvé : la page Decks/Collection de Mythic a peut-être changé."
-        if apply:
+        self._last_discovery = found
+        gone = self._gone_from_mythic(found)
+        if not apply:
+            result["gone_from_mythic"] = [x["name"] for x in gone]
+        else:
             ids = [sid for sid in (self._register_source(x["url"]) for x in new) if sid]
             if ids:
                 self.sync.start_background(ids, trigger="discovery")
             result["added"] = len(ids)
+            result.update(self._remove_gone(gone))
             self._set_setting("discovery_auto", True)
-            self._log("discover", None, "ok", {"added": [x["name"] for x in new]})
+            self._log("discover", None, "ok", {"added": [x["name"] for x in new], **self._removed_details(result)})
         return result
+
+    def prune_after_sync(self) -> dict[str, Any]:
+        """After a sync, with the latest discovery: a deck deleted in Mythic since the previous sync reads empty now
+        and can leave CardBrain the same day."""
+        found = getattr(self, "_last_discovery", None)
+        if not found:
+            return {}
+        done = self._remove_gone(self._gone_from_mythic(found))
+        if done.get("removed_from_cardbrain"):
+            self._log("discover", None, "ok", self._removed_details(done))
+        return done
+
+    def _gone_from_mythic(self, found: dict[str, Any]) -> list[dict[str, Any]]:
+        """Decks and boxes/binders of the user's own account that Mythic Tools no longer lists (deleted there) and
+        that read empty. Only when Mythic's own listing of that kind was read and is not empty: a listing that
+        failed or changed shape never removes anything; an archived deck (not listed, still full) stays."""
+        code, listed = found.get("user_code"), {x["url"].rstrip("/") for x in found["decks"] + found["lists"]}
+        apis = {r.get("api", "") for r in found.get("responses") or [] if r.get("items")}
+        kinds = [kind for kind, items, api in (("deck", found["decks"], "decks"), ("list", found["lists"], "collection"))
+                 if items and any(api in a for a in apis)]
+        if not code or not kinds:
+            return []
+        with self.db.tx() as conn:
+            rows = conn.execute(
+                "SELECT s.id, s.url, s.kind, COALESCE(s.name, s.url) AS name FROM sources s "
+                f"WHERE s.user_code = ? AND s.kind IN ({', '.join('?' * len(kinds))}) "
+                "AND NOT EXISTS (SELECT 1 FROM entries e WHERE e.source_id = s.id)", (code, *kinds)).fetchall()
+        return [dict(r) for r in rows if r["url"].rstrip("/") not in listed]
+
+    def _remove_gone(self, gone: list[dict[str, Any]]) -> dict[str, Any]:
+        removed, drafts_deleted = [], []
+        for item in gone:
+            if item["kind"] == "deck":
+                drafts_deleted += self._forget_deck(item["url"])
+            else:
+                with self.db.tx() as conn:
+                    store.delete_source(conn, item["id"])
+            removed.append(item["name"])
+        return {"removed_from_cardbrain": removed, "drafts_deleted": drafts_deleted} if removed else {}
+
+    @staticmethod
+    def _removed_details(result: dict[str, Any]) -> dict[str, Any]:
+        return {k: result[k] for k in ("removed_from_cardbrain", "drafts_deleted") if result.get(k)}
 
     @property
     def discovery_auto(self) -> bool:
@@ -672,10 +728,10 @@ class MythicOps:
             linked_drafts = [dict(r) for r in conn.execute("SELECT id, name FROM drafts WHERE mythic_url = ?", (url,))]
         return {
             "action": "delete_deck", "deck_url": url, "name": ident["name"], "created_by_cardbrain": created,
-            "cards": cards, "games_recorded": games, "drafts_kept": linked_drafts or None,
+            "cards": cards, "games_recorded": games, "drafts_deleted_too": linked_drafts or None,
             "effect": "Suppression définitive dans Mythic Tools. Les cartes reliées à la collection retournent dans "
                       "leurs boîtes/classeurs d'origine ; les parties enregistrées sur ce deck dans Mythic sont "
-                      "perdues. Les brouillons CardBrain sont gardés.",
+                      "perdues. Le deck disparaît aussi de CardBrain, avec son brouillon (Mythic fait foi).",
             "confirm_with": {"confirm": True} if created else {"confirm": True, "deck_name": ident["name"]},
         }
 
@@ -688,9 +744,9 @@ class MythicOps:
         except MythicError as exc:
             self._log("delete_deck", url, "error", {"error": str(exc), "name": name})
             raise
-        self._log("delete_deck", url, "ok",
-                  {**result, "name": name, "created_by_cardbrain": preview["created_by_cardbrain"]})
-        self._forget_deck(url)
+        drafts_deleted = self._forget_deck(url)
+        self._log("delete_deck", url, "ok", {**result, "name": name, "drafts_deleted": drafts_deleted,
+                                             "created_by_cardbrain": preview["created_by_cardbrain"]})
         if result.get("cards_back_in_collection"):  # freed copies change the other decks' markers
             self._resync([])
-        return {**result, "name": name}
+        return {**result, "name": name, "drafts_deleted": drafts_deleted}

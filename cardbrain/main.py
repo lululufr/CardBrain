@@ -81,12 +81,16 @@ async def serve(settings: Settings) -> None:
 
     async def daily() -> None:
         await daily_backup(svc)  # first: the state before the day's sync
-        if svc.mythic.discovery_auto and svc.mythic.writer.configured:
-            try:  # new decks/binders created in Mythic are picked up without pasting links
+        if svc.mythic.writer.configured:
+            try:  # Mythic is the source of truth: its new decks/binders come in, the ones deleted there leave
                 await svc.mythic.discover(apply=True)
             except Exception as exc:
                 log.warning("daily discovery failed: %s", exc)
         await svc.sync.run(trigger="schedule")
+        try:  # a deck deleted in Mythic since the last sync reads empty now: it leaves CardBrain today
+            svc.mythic.prune_after_sync()
+        except Exception as exc:
+            log.warning("removal of the decks deleted in Mythic failed: %s", exc)
         await svc.enricher.daily()
         await check_mythic_session(svc)
 
