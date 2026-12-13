@@ -118,6 +118,22 @@ async def test_take_cards_from_another_deck(writer):
     assert len(put) == 1
     # the other deck keeps the card, unowned (not Mythic's remembered default, a proxy)
     assert put[0][2]["cards"][0]["source_mode"] == "unlink" and put[0][2]["cards"][0]["new"]["list_card_id"] == 9001
+    assert put[0][2]["cards"][0]["old"]["list_card_id"] == 1010  # this deck's Goblin Guide
+
+
+async def test_take_from_another_deck_never_touches_another_card(writer):
+    """The deck page shows image stacks without card names (2026-12-13): the card's tile is found by its image and
+    "hovered" by events. If Mythic's preview shows another card, its status is not opened; if Save names another
+    card of this deck, the request is blocked. Nothing is taken."""
+    await writer.import_session(SESSION)
+    move = {"name": "Goblin Guide", "from_deck": "Jace", "quantity": 1}
+    fake_mythic.STATE["mis_hover"] = True
+    result = await writer.take_from_decks("https://mythic.tools/user/5V7gN6/deck/newdeck", [move])
+    assert result["taken"] == [] and "montre une autre carte" in result["failed"][0]["error"]
+    fake_mythic.STATE.update(mis_hover=False, mis_save=True)
+    result = await writer.take_from_decks("https://mythic.tools/user/5V7gN6/deck/newdeck", [move])
+    assert result["taken"] == [] and "prise bloquée, rien n'a été pris" in result["failed"][0]["error"]
+    assert not any(c[0] == "PUT" and "/collection?" in c[1] for c in fake_mythic.STATE["calls"])
 
 
 async def test_update_deck_in_place_keeps_cards_in_the_collection(writer):

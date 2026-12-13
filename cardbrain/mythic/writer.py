@@ -49,10 +49,12 @@ class NotLoggedIn(MythicError):
     pass
 
 
-class _RemovalGuard:
-    """Lets a removal request through only if every list_card_id it names is one of the card being removed."""
+class _CardGuard:
+    """Lets a request of the deck page through only if every deck card it acts on (list_card_id) is one of the card
+    CardBrain is acting on, as the page's own read of the deck lists them; anything else is blocked (aborted)."""
 
-    def __init__(self) -> None:
+    def __init__(self, method: str, ids_of, blocked_text: str) -> None:
+        self.method, self.ids_of, self.blocked_text = method, ids_of, blocked_text
         self.allowed: set[int] = set()
         self.blocked: list[list[int]] = []
 
@@ -60,21 +62,34 @@ class _RemovalGuard:
         self.allowed, self.blocked = set(ids), []
 
     async def handle(self, route) -> None:
+        if route.request.method != self.method:
+            await route.fallback()
+            return
         try:
-            body = route.request.post_data_json or {}
-            ids = [int(c["list_card_id"]) for c in body.get("cards") or []]
+            ids = [int(i) for i in self.ids_of(route.request.post_data_json or {})]
         except Exception:
             ids = []
         if ids and set(ids) <= self.allowed:
             await route.fallback()
         else:
             self.blocked.append(ids)
-            log.warning("blocked a removal of %s (expected one of %s)", ids, sorted(self.allowed))
+            log.warning("blocked %s %s on %s (expected one of %s)", self.method, route.request.url, ids,
+                        sorted(self.allowed))
             await route.abort()
 
     def check(self, name: str) -> None:
         if self.blocked:
-            raise MythicError(f"Mythic visait une autre carte que « {name} » : retrait bloqué, rien n'a été retiré")
+            raise MythicError(f"Mythic visait une autre carte que « {name} » : {self.blocked_text}")
+
+
+def _removal_guard() -> _CardGuard:
+    return _CardGuard("POST", lambda body: [c["list_card_id"] for c in body.get("cards") or []],
+                      "retrait bloqué, rien n'a été retiré")
+
+
+def _take_guard() -> _CardGuard:
+    return _CardGuard("PUT", lambda body: [c["old"]["list_card_id"] for c in body.get("cards") or []],
+                      "prise bloquée, rien n'a été pris")
 
 
 @dataclass
@@ -104,13 +119,14 @@ BOARD_TITLES = {"sideboard": "Sideboard", "maybeboard": "Maybeboard"}
 FIND_ROW_JS = """([names, board, titles]) => {
   const wanted = new Set(names.map(n => n.trim().toLowerCase()));
   for (const el of document.querySelectorAll('[data-cardbrain-row]')) el.removeAttribute('data-cardbrain-row');
+  for (const el of document.querySelectorAll('[data-cardbrain-hit]')) el.removeAttribute('data-cardbrain-hit');
   const headers = [...document.querySelectorAll('h3')].filter(h => titles[h.textContent.trim()]);
   const boardOf = (row) => {
     let found = 'main';
     for (const h of headers) if (h.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING) found = titles[h.textContent.trim()];
     return found;
   };
-  const rows = [];
+  const rows = [], hits = [];
   for (const el of document.querySelectorAll('body *')) {
     if (el.closest('[role=dialog], .deck-card-ellipsis-menu')) continue;
     const text = (el.tagName === 'IMG' ? el.getAttribute('alt') || '' : el.textContent || '').trim().toLowerCase();
@@ -124,10 +140,38 @@ FIND_ROW_JS = """([names, board, titles]) => {
       while (row && row !== document.body && !row.querySelector('button[title="Actions"]')) row = row.parentElement;
       if (!row || row === document.body || row.querySelectorAll('button[title="Actions"]').length !== 1) continue;
     }
-    if (!rows.includes(row) && boardOf(row) === board) rows.push(row);
+    if (!rows.includes(row) && boardOf(row) === board) { rows.push(row); hits.push(el); }
   }
-  if (rows.length) rows[0].setAttribute('data-cardbrain-row', '1');
+  if (rows.length) { rows[0].setAttribute('data-cardbrain-row', '1'); hits[0].setAttribute('data-cardbrain-hit', '1'); }
   return rows.length;
+}"""
+
+# Mythic shows the card under the mouse in its preview panel (DeckCardPreview, stays on the last card hovered): the
+# hover is sent to the card's own row/tile, from the outside in, as a browser would, without moving the pointer.
+HOVER_JS = """() => {
+  const row = document.querySelector('[data-cardbrain-row]');
+  let el = document.querySelector('[data-cardbrain-hit]') || row;
+  const chain = [];
+  while (el) { chain.unshift(el); if (el === row) break; el = el.parentElement; }
+  for (const e of chain) e.dispatchEvent(new MouseEvent('mouseenter', {bubbles: false}));
+  if (chain.length) chain[chain.length - 1].dispatchEvent(new MouseEvent('mouseover', {bubbles: true}));
+}"""
+
+# The preview's "In deck only" status button, only if the preview's title names this card.
+STATUS_JS = """([names]) => {
+  for (const el of document.querySelectorAll('[data-cardbrain-status]')) el.removeAttribute('data-cardbrain-status');
+  const seen = [];
+  for (const span of document.querySelectorAll('span')) {
+    if (span.textContent.trim() !== 'In deck only' || !span.parentElement) continue;
+    const button = [...span.parentElement.children].find(c => c.tagName === 'BUTTON');
+    if (!button) continue;
+    let box = span.parentElement;
+    while (box && box !== document.body && !box.querySelector('h3')) box = box.parentElement;
+    const title = box && box !== document.body ? box.querySelector('h3').textContent.trim().toLowerCase() : '';
+    if (names.some(n => title.includes(n))) { button.setAttribute('data-cardbrain-status', '1'); return {ok: true}; }
+    seen.push(title);
+  }
+  return {ok: false, seen};
 }"""
 
 
@@ -164,6 +208,49 @@ def deck_card_ids(payload: Any) -> dict[str, list[tuple[set[str], set[int]]]]:
             if names and found:
                 boards.setdefault(board, []).append((names, found))
     return boards
+
+
+def _watch_deck_read(page: Page) -> dict[str, Any]:
+    """Keeps the deck page's latest read of the deck (deck_card_ids) in the returned dict, under "cards"."""
+    read: dict[str, Any] = {}
+
+    async def on_read(r) -> None:
+        if r.request.method == "GET" and DECK_READ.match(r.url) and r.ok:
+            try:
+                read["cards"] = deck_card_ids(await r.json())
+            except Exception:
+                log.warning("unreadable deck payload %s", r.url)
+
+    page.on("response", lambda r: asyncio.ensure_future(on_read(r)))
+    return read
+
+
+async def _deck_card(page: Page, read: dict[str, Any], item: dict[str, Any], board: str | None,
+                     refused: str) -> tuple[str, set[int], list[str]]:
+    """This card in the deck page's read of the deck: (board, its list_card_ids, every name it may be shown under).
+    `board` None: the first board holding it (main first)."""
+    for _ in range(40):  # the deck page reads the deck right after loading
+        if "cards" in read:
+            break
+        await page.wait_for_timeout(250)
+    if "cards" not in read:
+        raise MythicError(f"contenu du deck illisible sur sa page : {refused} par sécurité")
+    wanted = {n.strip().lower() for n in item.get("names") or [item["name"]] if n and n.strip()}
+    wanted |= {n.split(" // ")[0] for n in wanted}
+    for name in [board] if board else ["main", "sideboard", "maybeboard"]:
+        mine = [(names, ids) for names, ids in read["cards"].get(name, []) if names & wanted]
+        if mine:
+            shown = sorted({n for names, _ in mine for n in names} | wanted)
+            return name, {i for _, ids in mine for i in ids}, shown
+    raise MythicError("carte introuvable dans le deck lu sur Mythic Tools")
+
+
+async def _appears(locator, timeout_ms: int = 5000) -> bool:
+    try:
+        await locator.first.wait_for(state="visible", timeout=timeout_ms)
+        return True
+    except PlaywrightTimeout:
+        return False
 
 
 def _walk(obj: Any):
@@ -522,17 +609,8 @@ class MythicWriter:
             raise MythicError("Lien de deck Mythic Tools invalide.")
 
         async def run(page: Page):
-            read: dict[str, Any] = {}
-
-            async def on_read(r) -> None:
-                if r.request.method == "GET" and DECK_READ.match(r.url) and r.ok:
-                    try:
-                        read["cards"] = deck_card_ids(await r.json())
-                    except Exception:
-                        log.warning("unreadable deck payload %s", r.url)
-
-            page.on("response", lambda r: asyncio.ensure_future(on_read(r)))
-            guard = _RemovalGuard()
+            read = _watch_deck_read(page)
+            guard = _removal_guard()
             await page.route(CARDS_REMOVE, guard.handle)
             await page.goto(deck_url, wait_until="networkidle")
             await self._ensure_logged(page)
@@ -589,7 +667,7 @@ class MythicWriter:
         return page.locator("[data-cardbrain-row]").first
 
     async def _remove_once(self, page: Page, item: dict[str, Any], quantity: int, read: dict[str, Any],
-                           guard: _RemovalGuard) -> dict[str, Any]:
+                           guard: _CardGuard) -> dict[str, Any]:
         """Card ⋮ (Actions) → Remove. Mythic removes an unlinked single copy at once; otherwise it opens its
         "Delete Card" dialog (quantity, and "Restore cards into collection…" for a linked copy, which must stay
         checked: unchecked, Mythic deletes the copy from the collection).
@@ -600,19 +678,8 @@ class MythicWriter:
         and the removal request is only let through if every list_card_id it names belongs to this card, as the
         deck page's own read of the deck lists them; anything else is blocked."""
         board = "main" if (item.get("board") or "main") == "commander" else item.get("board") or "main"
-        for _ in range(40):  # the deck page reads the deck right after loading
-            if "cards" in read:
-                break
-            await page.wait_for_timeout(250)
-        if "cards" not in read:
-            raise MythicError("contenu du deck illisible sur sa page : retrait annulé par sécurité")
-        wanted = {n.strip().lower() for n in item.get("names") or [item["name"]] if n and n.strip()}
-        wanted |= {n.split(" // ")[0] for n in wanted}
-        mine = [(names, ids) for names, ids in read["cards"].get(board, []) if names & wanted]
-        if not mine:
-            raise MythicError("carte introuvable dans le deck lu sur Mythic Tools")
-        shown = sorted({n for names, _ in mine for n in names} | wanted)
-        guard.allow({i for _, ids in mine for i in ids})
+        board, ids, shown = await _deck_card(page, read, item, board, "retrait annulé")
+        guard.allow(ids)
         target = {**item, "names": [*(item.get("names") or []), *shown]}
         row = await self._card_row(page, target)
         if not await row.locator("button[title='Actions']").count():
@@ -716,6 +783,9 @@ class MythicWriter:
             raise MythicError("source_mode : unlink ou leave_proxy")
 
         async def run(page: Page):
+            read = _watch_deck_read(page)
+            guard = _take_guard()
+            await page.route(LINK_PUT, guard.handle)
             await page.goto(deck_url, wait_until="networkidle")
             await self._ensure_logged(page)
             taken, failed = [], []
@@ -723,7 +793,7 @@ class MythicWriter:
                 for _ in range(max(1, int(move.get("quantity") or 1))):
                     item = {"name": move["name"], "from_deck": move["from_deck"]}
                     try:
-                        await self._take_one(page, move, source_mode)
+                        await self._take_one(page, move, source_mode, read, guard)
                         taken.append(item)
                     except Exception as exc:  # one card must not stop the others; the page is reset
                         if not isinstance(exc, (MythicError, PlaywrightTimeout)):
@@ -734,30 +804,61 @@ class MythicWriter:
             return {"url": deck_url, "taken": taken, "failed": failed, "source_mode": source_mode}
         return await self._run(run, desktop=True)
 
-    async def _take_one(self, page: Page, move: dict[str, Any], source_mode: str) -> None:
-        names = [n for n in dict.fromkeys(move.get("names") or [move["name"]]) if n]
-        name_re = re.compile(r"^\s*(?:" + "|".join(re.escape(n) for n in names) + r")\s*$")
-        await page.get_by_text(name_re).first.hover()
-        try:  # the hover preview shows the card's collection status; "In deck only" opens Collection Status
-            await page.locator("div:has(> span:text-is('In deck only')) > button").first.click(timeout=8000)
-        except PlaywrightTimeout as exc:
+    async def _take_one(self, page: Page, move: dict[str, Any], source_mode: str, read: dict[str, Any],
+                        guard: _CardGuard) -> None:
+        """The card's Collection Status (from Mythic's preview of the card) → Take from another deck → the copy in
+        `from_deck`. Like a removal (2026-12-13, image stacks), nothing relies on the pointer: the card's own tile is
+        "hovered" by events, the preview must name the card before its status is opened, the copy chosen must name
+        the card and the deck, and the request is only let through for this card's own list_card_ids."""
+        board, ids, shown = await _deck_card(page, read, move, None, "prise annulée")
+        guard.allow(ids)
+        await self._card_row(page, {**move, "names": [*(move.get("names") or []), *shown], "board": board})
+        await page.evaluate(HOVER_JS)
+        status: dict[str, Any] = {}
+        for _ in range(32):  # ~8 s for the preview of the card
+            status = await page.evaluate(STATUS_JS, [shown])
+            if status.get("ok"):
+                break
+            await page.wait_for_timeout(250)
+        if not status.get("ok"):
+            if status.get("seen"):
+                raise MythicError("l'aperçu de Mythic montre une autre carte : rien n'a été pris")
             raise MythicError("statut « In deck only » absent (carte déjà prise dans la collection, ou aucun "
-                              "exemplaire dans un autre deck)") from exc
-        await page.locator("button:has(input[name=main_option][value=use_from_deck])").first.click(timeout=10000)
+                              "exemplaire dans un autre deck)")
+        await page.locator("[data-cardbrain-status]").first.dispatch_event("click")
+        modal = page.locator("[role=dialog][aria-labelledby=collection-tracker-modal-title]")
+        scope = modal.first if await _appears(modal) else page
+        await scope.locator("button:has(input[name=main_option][value=use_from_deck])").first.click(timeout=10000)
         deck_name = re.compile(r"^\s*" + re.escape(move["from_deck"]) + r"\s*$")
-        tile = page.locator("div.cursor-pointer.rounded-lg").filter(has=page.locator("div", has_text=deck_name))
+        card_name = re.compile("|".join(re.escape(n) for n in shown), re.I)
+        tile = scope.locator("div.cursor-pointer.rounded-lg").filter(
+            has=page.locator("div", has_text=deck_name)).filter(has_text=card_name)
         try:
             await tile.first.click(timeout=15000)
         except PlaywrightTimeout as exc:
             raise MythicError(f"aucun exemplaire proposé dans le deck « {move['from_deck']} »") from exc
-        await page.locator(f"input[name=source_mode][value={source_mode}]").first.check()
-        async with page.expect_response(
-            lambda r: re.search(r"/user/lists/\d+/collection(\?|$)", r.url) is not None and r.request.method == "PUT"
-        ) as info:
-            await page.locator("button:not([disabled])").filter(has_text=re.compile(r"^\s*Save\s*$")).last.click()
-        resp = await info.value
-        if not resp.ok:
-            raise MythicError(f"refusé par Mythic Tools (HTTP {resp.status})")
+        await scope.locator(f"input[name=source_mode][value={source_mode}]").first.check()
+        responses: list = []
+
+        def on_response(r) -> None:
+            if r.request.method == "PUT" and LINK_PUT.search(r.url):
+                responses.append(r)
+
+        page.on("response", on_response)
+        try:
+            await scope.locator("button:not([disabled])").filter(
+                has_text=re.compile(r"^\s*Save\s*$")).last.dispatch_event("click")
+            for _ in range(60):
+                if responses or guard.blocked:
+                    break
+                await page.wait_for_timeout(250)
+        finally:
+            page.remove_listener("response", on_response)
+        guard.check(move["name"])
+        if not responses:
+            raise MythicError("Mythic Tools n'a pas confirmé la prise")
+        if not responses[0].ok:
+            raise MythicError(f"refusé par Mythic Tools (HTTP {responses[0].status})")
 
     async def _link_collection_safe(self, page: Page) -> dict[str, Any]:
         """The deck exists at this point: a failed link must not hide that, report it instead."""

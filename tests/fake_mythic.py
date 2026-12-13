@@ -6,7 +6,10 @@ go to api.mythic.tools, also routed here, and are recorded for assertions.
 
 The Collection Status dialog of one card (hover preview → "In deck only" → Take from another deck) follows the
 real app's code (component CollectionTrackerModal, read 2026-11-29): option buttons holding radio inputs
-(main_option / source_mode), copy tiles naming their deck, a Save button, PUT /user/lists/{id}/collection.
+(main_option / source_mode), copy tiles naming the card and their deck, a Save button, PUT /user/lists/{id}/collection
+{cards: [{old: this deck's card, new: the copy, source_mode}]}. The preview (DeckCardPreview) shows the last card
+hovered, its name in an h3, with its status. STATE["mis_hover"] makes the preview show the next card,
+STATE["mis_save"] makes Save name the next card.
 
 Removing a card follows the real app's code too (read 2026-12-13): each card row has its own ⋮ button titled
 "Actions" (DeckCardEllipsisMenu, its menu teleported to <body>, item "Remove"); a linked copy or a stack opens
@@ -112,7 +115,8 @@ DECK = """<!doctype html><html><head><title>Test CardBrain | Mythic Tools</title
   <button type="button" id="go" hidden>Import Cards</button><div id="done" hidden>Import Completed</div></div>
 <div id="preview"></div>
 
-<div id="tracker" hidden><h2>Collection Status</h2>
+<div id="tracker" hidden role="dialog" aria-modal="true" aria-labelledby="collection-tracker-modal-title">
+  <h2 id="collection-tracker-modal-title">Collection Status</h2>
   <button type="button" id="fromdeck"><div><input type="radio" name="main_option" value="use_from_deck">
     <div><div>Take from another deck</div><div>1 copy is already in another deck.</div></div></div></button>
   <div id="tiles" hidden></div>
@@ -125,7 +129,8 @@ DECK = """<!doctype html><html><head><title>Test CardBrain | Mythic Tools</title
   <button type="button" id="del2">Delete</button></div>
 <script>
 const deck = /*DECK*/[];
-const MIS = /*MIS*/false;
+const FLAGS = /*FLAGS*/{};
+const MIS = !!FLAGS.mis_target;
 api('GET', '/user/439724/deck/2103999?group=type&ignore_basic_lands=true&order_by=name');
 let sideOpen = false;
 const ids = (i) => Array.from({length: deck[i][2]}, (_, k) => 1000 + i * 10 + k);
@@ -139,7 +144,7 @@ function render() {
   cards.innerHTML = mains.map(([c, i], k) => {
     const last = k === mains.length - 1;
     return `<div class="row deck-card-stack-item group ${front === i ? 'in-front' : 'stacked'}" data-i="${i}" data-last="${last}" ` +
-      `style="z-index: ${front === i ? 1000 : k + 1}"><div class="card-image-container"><span>${c[0]}</span>` +
+      `style="z-index: ${front === i ? 1000 : k + 1}"><div class="card-image-container">` +
       `<img alt="${PRINTED[c[0]] || c[0]}">` + (c[2] > 1 ? `<div>${c[2]}</div>` : '') + '</div>' +
       (front === i || last ? kebabBtn : '') + '</div>';
   }).join('');
@@ -247,12 +252,14 @@ del.addEventListener('click', () => { menu.hidden = true; confirmbox.hidden = fa
 match.addEventListener('click', () => { menu.hidden = true; matchbox.hidden = false; });
 match2.addEventListener('click', async () => { await api('PUT', '/user/lists/42/collection/update?page=1&limit=50'); matchbox.hidden = true; });
 // Collection Status of one card, opened from the hover preview ("In deck only" = a copy sits in another deck).
-const inDecks = {'Goblin Guide': [{deck: 'Jace', list: 'Jace - Main', lc: 9001}]};
+const inDecks = {'Goblin Guide': [{deck: 'Jace', list: 'Jace - Main', lc: 9001}],
+                 'Island': [{deck: 'Jace', list: 'Jace - Main', lc: 9002}]};
 let current = null, chosen = null;
 function hoverRow(row) {
-  current = row.querySelector('span').textContent.trim();
-  preview.innerHTML = inDecks[current] ? '<div><button type="button" id="status">o</button><span>In deck only</span></div>'
-                                       : '<div><span>Owned</span></div>';
+  current = deck[+row.dataset.i + (FLAGS.mis_hover ? 1 : 0)][0];
+  preview.innerHTML = `<div class="pv"><h3>${PRINTED[current] || current}</h3>` +
+    (inDecks[current] ? '<div><button type="button" id="status">o</button><span>In deck only</span></div>'
+                      : '<div><span>Owned</span></div>') + '</div>';
   const b = document.getElementById('status');
   if (b) b.addEventListener('click', () => { tracker.hidden = false; tiles.hidden = true; srcmode.hidden = true; save.disabled = true; });
 }
@@ -266,8 +273,9 @@ fromdeck.addEventListener('click', () => {
 });
 save.addEventListener('click', async () => {
   const mode = document.querySelector('input[name=source_mode]:checked').value;
+  const idx = deck.findIndex(c => c[0] === current && c[1] === 'main') + (FLAGS.mis_save ? 1 : 0);
   await api('PUT', '/user/lists/42/collection?page=1&limit=50',
-    {cards: [{old: {list_id: 42, list_card_id: 1}, new: {list_id: 7999986, list_card_id: chosen}, source_mode: mode}]});
+    {cards: [{old: {list_id: 42, list_card_id: ids(idx)[0]}, new: {list_id: 7999986, list_card_id: chosen}, source_mode: mode}]});
   tracker.hidden = true; delete inDecks[current];
 });
 del2.addEventListener('click', async () => {
@@ -298,8 +306,9 @@ async def install(ctx) -> None:
         path = re.sub(r"^https://mythic\.tools", "", route.request.url).split("?")[0]
         body = PAGES.get(path) or (DECK if re.match(r"^/user/[^/]+/deck/[^/]+$", path) else None)
         if body is DECK:
+            flags = {k: bool(STATE.get(k)) for k in ("mis_target", "mis_hover", "mis_save")}
             body = body.replace("/*DECK*/[]", json.dumps([list(c) for c in DECK_CARDS])).replace(
-                "/*MIS*/false", json.dumps(bool(STATE.get("mis_target")))).replace("/*PRINTED*/{}", json.dumps(PRINTED))
+                "/*FLAGS*/{}", json.dumps(flags)).replace("/*PRINTED*/{}", json.dumps(PRINTED))
         if body is None:
             await route.fulfill(status=404, body="not found")
         else:
