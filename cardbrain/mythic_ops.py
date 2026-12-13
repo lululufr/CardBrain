@@ -440,6 +440,8 @@ class MythicOps:
                             "puis recréé (lien et parties perdus), rappelle avec recreate=true")
         created = self._created_by_cardbrain(url) if url else None
         method = "recreate" if recreate else "in_place"
+        if current["source_id"] or source_id:  # the copies this deck already took from the collection are owned
+            new.source = {"id": current["source_id"] or source_id}
         preview = {
             "action": "update_deck", "draft_id": draft_id, "deck_url": url, "name": draft["name"],
             "deck": current_name, "replaces_deck": current_name, "created_by_cardbrain": created, "method": method,

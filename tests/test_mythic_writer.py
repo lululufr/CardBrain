@@ -148,6 +148,30 @@ async def test_update_deck_in_place_keeps_cards_in_the_collection(writer):
     assert not any(c[0] == "DELETE" for c in fake_mythic.STATE["calls"])  # the deck itself is never deleted
 
 
+async def test_update_deck_never_removes_another_card(writer):
+    """2026-12-13, live: the deck page shows overlapping image stacks and removing Thriving Heath removed the Phyrexian
+    Tower drawn over it. Here every card row is partly covered by the next one, and Mythic's menu may act on another
+    card: the removal request is checked against the card's own list_card_ids (from the page's read of the deck) and
+    blocked otherwise; a dialog naming another card is cancelled. Nothing else leaves the deck."""
+    await writer.import_session(SESSION)
+    result = await writer.update_deck("https://mythic.tools/user/5V7gN6/deck/newdeck", [
+        {"name": "Goblin Guide", "board": "main", "quantity": 1}], "", link_collection=False)
+    assert result["removed"] == [{"name": "Goblin Guide", "board": "main", "quantity": 1, "back_in_collection": 0}]
+    assert [c[2]["cards"] for c in fake_mythic.STATE["calls"] if "/cards/remove" in c[1]] == [[{"list_card_id": 1010}]]
+
+    fake_mythic.STATE["mis_target"] = True
+    fake_mythic.STATE["calls"].clear()
+    result = await writer.update_deck("https://mythic.tools/user/5V7gN6/deck/newdeck", [
+        {"name": "Sol Ring", "board": "main", "quantity": 1},  # the menu removes Goblin Guide at once instead
+        {"name": "Goblin Guide", "board": "main", "quantity": 1},  # the menu opens the dialog of Island instead
+    ], "", link_collection=False)
+    assert result["removed"] == []
+    errors = {f["name"]: f["error"] for f in result["failed_removals"]}
+    assert "retrait bloqué, rien n'a été retiré" in errors["Sol Ring"]
+    assert "visait une autre carte" in errors["Goblin Guide"]
+    assert not any("/cards/remove" in c[1] for c in fake_mythic.STATE["calls"])
+
+
 async def test_unexpected_browser_error_is_readable(tmp_path):
     async def hook(ctx):
         raise KeyError("x")
@@ -473,6 +497,8 @@ async def test_ops_delete_or_change_a_deck_the_user_built(db, svc, fetcher):
     assert up["added"] == ["1 Goblin Guide (main)"]
     assert up["removed"] == ["1 Sol Ring (main)", "1 Expressive Iteration (maybeboard)"]
     assert up["current_from"].startswith("Mythic Tools, lu le")
+    # what is still to buy: the commander this deck already took from the collection is owned, not to buy
+    assert up["shopping"]["cards"] == ["1 Goblin Guide"]
 
     # The user changed the deck in Mythic after the preview: it is read again, nothing is done, the new changes
     # are returned to be shown; once shown, the confirmation goes through.

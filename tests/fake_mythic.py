@@ -13,6 +13,9 @@ Removing a card follows the real app's code too (read 2026-12-13): each card row
 DeleteCardModal (role=dialog, quantity input, "Restore cards into collection…" checkbox checked by default in a
 deck, Delete), an unlinked single copy is removed at once; POST /user/lists/{id}/cards/remove[?keep_cards=true].
 The Sideboard is a folded section under the main deck (h3 header in a button), its rows rendered once opened.
+Like the real image stacks, each card row is partly drawn over by the next one: its ⋮ sits under the next card, so a
+click at its position reaches the wrong card. The page reads the deck (GET /user/{uid}/deck/{id}, lists with
+list_card_ids) as the real one does; STATE["mis_target"] makes Remove act on the next card, as seen on 2026-12-13.
 
 Taking cards from the collection follows FetchCardsFromCollectionModal (read 2026-12-13): deck ⋮ → "Collection
 Status" → approach radios (collection_based…) and "Include sideboard" → Next → two selects (owned cards:
@@ -70,7 +73,29 @@ create.addEventListener('click', async () => {
 });
 </script>""" + LOGIN_CHECK + "</body></html>"
 
-DECK = """<!doctype html><html><head><title>Test CardBrain | Mythic Tools</title></head><body>""" + COMMON + """
+# Deck contents: (name, board, copies, linked to the collection). list_card_ids are 1000 + index * 10 + copy.
+DECK_CARDS = [("Sol Ring", "main", 1, True), ("Goblin Guide", "main", 1, False), ("Island", "main", 3, False),
+              ("Sol Ring", "sideboard", 1, False)]
+PRINTED = {"Island": "Île"}
+
+
+def deck_read() -> dict:
+    """The deck as the real deck page reads it (only what the writer uses)."""
+    lists = {"main": {"id": 42, "grouped_cards": []}, "sideboard": {"id": 43, "grouped_cards": []},
+             "maybeboard": {"id": 44, "grouped_cards": []}}
+    for i, (name, board, copies, _) in enumerate(DECK_CARDS):
+        ids = [1000 + i * 10 + k for k in range(copies)]
+        lists[board]["grouped_cards"].append({"type": "Card", "cards": [
+            {"name": name, "printed_name": PRINTED.get(name, name), "quantity": copies, "list_card_id": ids[0],
+             "list_card_ids": ids, "listid": lists[board]["id"]}]})
+    return {"deck": {"id": 2103999, "name": "Test CardBrain"}, "lists": lists}
+
+
+DECK = """<!doctype html><html><head><title>Test CardBrain | Mythic Tools</title>
+<style>#cards, #sidecards { padding-bottom: 40px; }
+.row { position: relative; height: 40px; margin-bottom: -28px; background: #fff; border: 1px solid #999; }
+.row .actions { position: absolute; left: 10px; top: 18px; width: 120px; height: 20px; overflow: hidden; }
+.row svg { width: 10px; height: 10px; }</style></head><body>""" + COMMON + """
 <button type="button">PRIVATE</button>
 <div id="cards"></div>
 <div id="side"><button type="button" id="sidehead"><div><h3>Sideboard</h3></div><span>v</span></button><div id="sidecards"></div></div>
@@ -96,9 +121,9 @@ DECK = """<!doctype html><html><head><title>Test CardBrain | Mythic Tools</title
   <label><input type="checkbox" id="keep"><span>Restore cards into collection in their respective containers</span></label>
   <button type="button" id="del2">Delete</button></div>
 <script>
-// Deck contents: [name, board, copies, linked to the collection]. list_card_ids are 1000 + index * 10 + copy.
-const deck = [['Sol Ring', 'main', 1, true], ['Goblin Guide', 'main', 1, false], ['Island', 'main', 3, false],
-              ['Sol Ring', 'sideboard', 1, false]];
+const deck = /*DECK*/[];
+const MIS = /*MIS*/false;
+api('GET', '/user/439724/deck/2103999?group=type&ignore_basic_lands=true&order_by=name');
 let sideOpen = false;
 const ids = (i) => Array.from({length: deck[i][2]}, (_, k) => 1000 + i * 10 + k);
 function render() {
@@ -106,6 +131,7 @@ function render() {
     (c[2] > 1 ? `<span>×${c[2]}</span>` : '') + `</div><div><button type="button" title="Actions" class="actions">` +
     `<svg class="svg-inline--fa fa-ellipsis-vertical"></svg></button></div></div>` : '';
   cards.innerHTML = deck.map((c, i) => c[1] === 'main' ? row(c, i) : '').join('');
+  document.querySelectorAll('.row').forEach((r, k) => { r.style.zIndex = k + 1; });
   sidecards.innerHTML = sideOpen ? deck.map((c, i) => c[1] === 'sideboard' ? row(c, i) : '').join('') : '';
   for (const b of document.querySelectorAll('button.actions')) b.addEventListener('click', (ev) => openMenu(+b.closest('.row').dataset.i));
   for (const r of document.querySelectorAll('#cards .row')) r.addEventListener('mouseenter', () => hoverRow(r));
@@ -167,7 +193,7 @@ function openMenu(i) {
   m.innerHTML = '<div><button type="button" class="menu-item">View details</button><button type="button" class="menu-item">Edit</button>' +
                 '<button type="button" class="menu-item"> Remove</button></div>';
   document.body.appendChild(m);
-  m.querySelectorAll('button')[2].addEventListener('click', () => { m.remove(); removeCard(i); });
+  m.querySelectorAll('button')[2].addEventListener('click', () => { m.remove(); removeCard(MIS ? i + 1 : i); });
 }
 async function removeCard(i) {
   const [name, , copies, linked] = deck[i];
@@ -254,6 +280,9 @@ async def install(ctx) -> None:
     async def site(route):
         path = re.sub(r"^https://mythic\.tools", "", route.request.url).split("?")[0]
         body = PAGES.get(path) or (DECK if re.match(r"^/user/[^/]+/deck/[^/]+$", path) else None)
+        if body is DECK:
+            body = body.replace("/*DECK*/[]", json.dumps([list(c) for c in DECK_CARDS])).replace(
+                "/*MIS*/false", json.dumps(bool(STATE.get("mis_target"))))
         if body is None:
             await route.fulfill(status=404, body="not found")
         else:
@@ -273,6 +302,8 @@ async def install(ctx) -> None:
             data = DECKS_LISTING
         elif req.method == "GET" and req.url.endswith("/user/collection"):
             data = COLLECTION_LISTING
+        elif req.method == "GET" and "/deck/2103999" in req.url:
+            data = deck_read()
         elif "/cards/remove" in req.url:
             data = {"lists": {"id": 42}}
         elif "/collection/update" in req.url:
