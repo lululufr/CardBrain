@@ -115,6 +115,34 @@ async def test_take_cards_from_another_deck(writer):
     assert put[0][2]["cards"][0]["source_mode"] == "unlink" and put[0][2]["cards"][0]["new"]["list_card_id"] == 9001
 
 
+async def test_update_deck_in_place_keeps_cards_in_the_collection(writer):
+    """2026-12-13: an update deleted the deck, recreated it, then a strict locator ("Import Completed" shown twice)
+    crashed before the collection link: the deck had lost the link of every card. Now the deck is changed in place:
+    each removed copy linked to the collection goes back to its binder, the other cards are not touched."""
+    await writer.import_session(SESSION)
+    result = await writer.update_deck("https://mythic.tools/user/5V7gN6/deck/newdeck", [
+        {"name": "Sol Ring", "board": "main", "quantity": 1},  # linked: Mythic's dialog, "Restore…" kept checked
+        {"name": "Island", "board": "main", "quantity": 2},  # a stack of 3: the dialog's quantity
+        {"name": "Goblin Guide", "names": ["Goblin Guide", "Guide gobelin"], "board": "main", "quantity": 1},
+        {"name": "Sol Ring", "board": "sideboard", "quantity": 1},  # in the folded Sideboard section
+        {"name": "Black Lotus", "board": "main", "quantity": 1},  # not in the deck
+    ], "1 Lightning Bolt")
+    assert [(r["name"], r["board"], r["quantity"], r["back_in_collection"]) for r in result["removed"]] == [
+        ("Sol Ring", "main", 1, 1), ("Island", "main", 2, 0), ("Goblin Guide", "main", 1, 0),
+        ("Sol Ring", "sideboard", 1, 0)]
+    assert [f["name"] for f in result["failed_removals"]] == ["Black Lotus"]
+    assert "introuvable" in result["failed_removals"][0]["error"]
+    assert result["added"] == 1 and result["collection"]["linked_to_collection"]
+    calls = [c for c in fake_mythic.STATE["calls"] if c[0] in ("POST", "PUT") and "/user/lists/42/" in c[1]]
+    removes = [c for c in calls if "/cards/remove" in c[1]]
+    assert [("keep_cards=true" in c[1], [x["list_card_id"] for x in c[2]["cards"]]) for c in removes] == [
+        (True, [1000]), (False, [1020, 1021]), (False, [1010]), (False, [1030])]
+    # removals first (a Commander deck refuses an import past 100 cards), then the import, then the link
+    steps = ["remove" if "/cards/remove" in c[1] else "import" if "/cards" in c[1] else "link" for c in calls]
+    assert steps == ["remove"] * 4 + ["import", "link"]
+    assert not any(c[0] == "DELETE" for c in fake_mythic.STATE["calls"])  # the deck itself is never deleted
+
+
 async def test_unexpected_browser_error_is_readable(tmp_path):
     async def hook(ctx):
         raise KeyError("x")
@@ -167,6 +195,13 @@ class FakeWriter:
     async def add_cards(self, url, text):
         self.added.append((url, text))
         return {"url": url, "added": text.count("\n") + 1, "failed_cards": []}
+
+    async def update_deck(self, url, removals, cards_text):
+        self.updated = [*getattr(self, "updated", []), (url, removals, cards_text)]
+        return {"url": url, "removed": [{"name": r["name"], "board": r["board"], "quantity": r["quantity"],
+                                         "back_in_collection": r["quantity"]} for r in removals],
+                "failed_removals": [], "added": cards_text.count("\n") + 1 if cards_text else 0,
+                "failed_cards": [], "collection": {"linked_to_collection": True, "pull_list_url": None}}
 
     async def delete_deck(self, url, expected_name=None):
         self.deleted.append(url)
@@ -347,7 +382,7 @@ async def test_mcp_tools_preview_first_and_require_write_scope(svc, db):
         assert "permission de lecture" in denied["error"] and fake.deleted == []
 
 
-async def test_ops_update_deck_rebuilds_and_returns_cards(db, svc):
+async def test_ops_update_deck_in_place(db, svc):
     fake = FakeWriter()
     ops = MythicOps(db, fake, svc.analyzer, svc.sync)
     with db.tx() as conn:
@@ -358,22 +393,49 @@ async def test_ops_update_deck_rebuilds_and_returns_cards(db, svc):
         await ops.push_draft(d["id"])
     with db.tx() as conn:
         drafts.save(conn, name="Mon deck", commander="Jace, Test", draft_id=d["id"],
-                    decklist="Commander\n1 Jace, Test\nDeck\n1 Sol Ring\n1 Island\n1 Goblin Guide")
+                    decklist="Commander\n1 Jace, Test\nDeck\n1 Sol Ring\n1 Island\n1 Goblin Guide\n"
+                             "Sideboard\n1 Expressive Iteration")
     preview = await ops.preview_update(d["id"])
-    assert preview["ready"] and preview["privacy"] == "private"
-    assert preview["added"] == ["1 Goblin Guide (main)"] and preview["removed"] == ["1 Island (main)"]
+    assert preview["ready"] and preview["method"] == "in_place" and "_diff" not in preview
+    assert preview["added"] == ["1 Goblin Guide (main)", "1 Expressive Iteration (sideboard)"]
+    assert preview["removed"] == ["1 Island (main)"]
+    assert preview["current_from"].startswith("dernière liste écrite par CardBrain")  # not readable from Mythic here
+    assert "retournent dans leur boîte/classeur" in preview["how"]
+
     done = await ops.update_deck(d["id"])
-    assert fake.deleted == [first["url"]] and done["url"] != first["url"] and done["cards_back_in_collection"]
-    assert fake.created[1]["privacy"] == "private" and "1 Goblin Guide" in fake.created[1]["cards_text"]
+    # nothing deleted nor recreated: same deck, only the differences
+    assert fake.deleted == [] and len(fake.created) == 1 and done["url"] == first["url"]
+    url, removals, text = fake.updated[0]
+    assert url == first["url"] and text == "1 Goblin Guide\nSideboard\n1 Expressive Iteration"
+    assert [(r["name"], r["board"], r["quantity"]) for r in removals] == [("Island", "main", 1)]
+    assert done["method"] == "in_place" and done["cards_back_in_collection"] == 1 and "warnings" not in done
+    entry = ops.journal()[0]
+    assert (entry["action"], entry["status"], entry["details"]["method"]) == ("update_deck", "ok", "in_place")
     with db.tx() as conn:
-        assert drafts.get(conn, d["id"])["mythic_url"] == done["url"]
-        urls = {r[0] for r in conn.execute("SELECT url FROM sources")}
-    assert done["url"] in urls and first["url"] not in urls
-    # the rebuilt deck is still recognised as CardBrain's (it can be deleted or updated again)
-    assert (await ops.delete_deck(done["url"]))["deleted"]
+        assert drafts.get(conn, d["id"])["mythic_url"] == first["url"]
+    # the deck now matches the draft: nothing left to do
+    assert not (await ops.preview_update(d["id"]))["ready"]
+
+    # a removal Mythic could not make is reported, never hidden
+    with db.tx() as conn:
+        drafts.save(conn, name="Mon deck", commander="Jace, Test", draft_id=d["id"],
+                    decklist="Commander\n1 Jace, Test\nDeck\n1 Island\n1 Goblin Guide\nSideboard\n1 Expressive Iteration")
+    real = fake.update_deck
+
+    async def stuck(url, removals, text):
+        return {**await real(url, [], text), "failed_removals": [
+            {"name": "Sol Ring", "board": "main", "quantity": 1, "error": "carte introuvable sur la page du deck"}]}
+
+    fake.update_deck = stuck
+    with pytest.raises(MythicError, match="ou le brouillon a changé depuis l'aperçu"):  # not shown yet
+        await ops.update_deck(d["id"])
+    assert (await ops.preview_update(d["id"]))["removed"] == ["1 Sol Ring (main)"]
+    partial = await ops.update_deck(d["id"])
+    assert "Sol Ring" in partial["warnings"][0] and "Restore cards into collection" in partial["warnings"][0]
+    assert ops.journal()[0]["status"] == "partial"
 
 
-async def test_ops_delete_or_replace_a_deck_the_user_built(db, svc):
+async def test_ops_delete_or_change_a_deck_the_user_built(db, svc, fetcher):
     from cardbrain import store
     from cardbrain.mythic.links import parse_link
 
@@ -397,18 +459,52 @@ async def test_ops_delete_or_replace_a_deck_the_user_built(db, svc):
     nouveau = await ops.preview_delete("https://mythic.tools/user/5V7gN6/deck/6tQZri")
     assert nouveau["name"] == "Nouveau" and nouveau["cards"] is None
 
-    # Replacing the user's deck with an edited draft (removals included).
+    # Changing the user's deck to match an edited draft (removals included), in place: no name needed.
     with db.tx() as conn:
-        d = drafts.save(conn, name="Jace v2", commander="Jace, Test", decklist="Commander\n1 Jace, Test\nDeck\n1 Goblin Guide")
+        d = drafts.save(conn, name="Jace v2", commander="Jace, Test",
+                        decklist="Commander\n1 Jace, Test\nDeck\n1 Goblin Guide\n2 Island")
     up = await ops.preview_update(d["id"], deck="Jace")
-    assert up["ready"] and up["replaces_deck"] == "Jace" and up["confirm_with"] == {"deck_name": "Jace"}
-    assert "1 Goblin Guide (main)" in up["added"] and "1 Sol Ring (main)" in up["removed"]
-    with pytest.raises(MythicError, match="deck_name"):
-        await ops.update_deck(d["id"], deck="Jace")
-    done = await ops.update_deck(d["id"], deck="Jace", deck_name="jace")
-    assert fake.deleted == [DECK_URL] and fake.expected_names == ["Jace"] and fake.created[0]["name"] == "Jace v2"
+    assert up["ready"] and up["deck"] == "Jace" and up["method"] == "in_place" and up["confirm_with"] is None
+    assert up["added"] == ["1 Goblin Guide (main)"]
+    assert up["removed"] == ["1 Sol Ring (main)", "1 Expressive Iteration (maybeboard)"]
+    assert up["current_from"].startswith("Mythic Tools, lu le")
+
+    # The user changed the deck in Mythic after the preview: it is read again, nothing is done, the new changes
+    # are returned to be shown; once shown, the confirmation goes through.
+    from .conftest import GOBLIN, card
+    fetcher.payloads[DECK_URL]["lists"]["main"]["grouped_cards"].append(
+        {"type": "Creature", "cards": [card("Goblin Guide", **GOBLIN)]})
     with db.tx() as conn:
-        assert drafts.get(conn, d["id"])["mythic_url"] == done["url"]
+        conn.execute("UPDATE sources SET last_synced_at = '2026-01-01T00:00:00+00:00' WHERE url = ?", (DECK_URL,))
+    with pytest.raises(MythicError, match="a changé depuis l'aperçu") as changed:
+        await ops.update_deck(d["id"], deck="Jace")
+    assert "ajouts aucun" in str(changed.value) and not getattr(fake, "updated", None)
+    done = await ops.update_deck(d["id"], deck="Jace")
+    url, removals, text = fake.updated[0]
+    assert url == DECK_URL and text == "" and done["url"] == DECK_URL and fake.deleted == []
+    assert [(r["name"], r["board"]) for r in removals] == [("Sol Ring", "main"), ("Expressive Iteration", "maybeboard")]
+    assert removals[0]["names"][0] == "Sol Ring"  # every name the deck page may show
+    with db.tx() as conn:
+        assert drafts.get(conn, d["id"])["mythic_url"] == DECK_URL
+        assert conn.execute("SELECT 1 FROM sources WHERE url = ?", (DECK_URL,)).fetchone() is not None
+
+    # A new commander cannot be set in place: only with recreate=true (delete + recreate), and the exact name.
+    with db.tx() as conn:
+        new_cmd = drafts.save(conn, name="Gobelins", commander="Goblin Guide",
+                              decklist="Commander\n1 Goblin Guide\nDeck\n1 Sol Ring")
+    up = await ops.preview_update(new_cmd["id"], deck="Jace")
+    assert not up["ready"] and "recreate=true" in " ".join(up["problems"])
+    with pytest.raises(MythicError, match="commandant change"):
+        await ops.update_deck(new_cmd["id"], deck="Jace")
+    up = await ops.preview_update(new_cmd["id"], deck="Jace", recreate=True)
+    assert up["ready"] and up["method"] == "recreate" and up["confirm_with"] == {"deck_name": "Jace"}
+    with pytest.raises(MythicError, match="deck_name"):
+        await ops.update_deck(new_cmd["id"], deck="Jace", recreate=True)
+    done = await ops.update_deck(new_cmd["id"], deck="Jace", deck_name="jace", recreate=True)
+    assert fake.deleted == [DECK_URL] and fake.expected_names == ["Jace"] and fake.created[0]["name"] == "Gobelins"
+    assert done["method"] == "recreate"
+    with db.tx() as conn:
+        assert drafts.get(conn, new_cmd["id"])["mythic_url"] == done["url"]
         assert conn.execute("SELECT 1 FROM sources WHERE url = ?", (DECK_URL,)).fetchone() is None
 
 

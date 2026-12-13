@@ -7,6 +7,12 @@ go to api.mythic.tools, also routed here, and are recorded for assertions.
 The Collection Status dialog of one card (hover preview → "In deck only" → Take from another deck) follows the
 real app's code (component CollectionTrackerModal, read 2026-11-29): option buttons holding radio inputs
 (main_option / source_mode), copy tiles naming their deck, a Save button, PUT /user/lists/{id}/collection.
+
+Removing a card follows the real app's code too (read 2026-12-13): each card row has its own ⋮ button titled
+"Actions" (DeckCardEllipsisMenu, its menu teleported to <body>, item "Remove"); a linked copy or a stack opens
+DeleteCardModal (role=dialog, quantity input, "Restore cards into collection…" checkbox checked by default in a
+deck, Delete), an unlinked single copy is removed at once; POST /user/lists/{id}/cards/remove[?keep_cards=true].
+The Sideboard is a folded section under the main deck (h3 header in a button), its rows rendered once opened.
 """
 
 from __future__ import annotations
@@ -60,6 +66,8 @@ create.addEventListener('click', async () => {
 
 DECK = """<!doctype html><html><head><title>Test CardBrain | Mythic Tools</title></head><body>""" + COMMON + """
 <button type="button">PRIVATE</button>
+<div id="cards"></div>
+<div id="side"><button type="button" id="sidehead"><div><h3>Sideboard</h3></div><span>v</span></button><div id="sidecards"></div></div>
 <button id="kebab" type="button"><svg class="svg-inline--fa fa-ellipsis-vertical text-lg"></svg></button>
 <div id="menu" hidden><button type="button">Edit</button><button type="button" id="imp">Import</button>
   <button type="button" id="match">Update to Match Collection</button><button type="button" id="del">Delete</button></div>
@@ -67,8 +75,8 @@ DECK = """<!doctype html><html><head><title>Test CardBrain | Mythic Tools</title
   <div><button type="button">Cancel</button><button type="button" id="match2"> Update to Match Collection</button></div></div></div>
 <div id="dialog" hidden><textarea></textarea><button type="button" id="prev">Import Preview</button>
   <button type="button" id="go" hidden>Import Cards</button><div id="done" hidden>Import Completed</div></div>
-<div id="cards"><div class="row"><span>Sol Ring</span></div><div class="row"><span>Goblin Guide</span></div></div>
 <div id="preview"></div>
+
 <div id="tracker" hidden><h2>Collection Status</h2>
   <button type="button" id="fromdeck"><div><input type="radio" name="main_option" value="use_from_deck">
     <div><div>Take from another deck</div><div>1 copy is already in another deck.</div></div></div></button>
@@ -81,6 +89,53 @@ DECK = """<!doctype html><html><head><title>Test CardBrain | Mythic Tools</title
   <label><input type="checkbox" id="keep"><span>Restore cards into collection in their respective containers</span></label>
   <button type="button" id="del2">Delete</button></div>
 <script>
+// Deck contents: [name, board, copies, linked to the collection]. list_card_ids are 1000 + index * 10 + copy.
+const deck = [['Sol Ring', 'main', 1, true], ['Goblin Guide', 'main', 1, false], ['Island', 'main', 3, false],
+              ['Sol Ring', 'sideboard', 1, false]];
+let sideOpen = false;
+const ids = (i) => Array.from({length: deck[i][2]}, (_, k) => 1000 + i * 10 + k);
+function render() {
+  const row = (c, i) => c[2] > 0 ? `<div class="row group" data-i="${i}"><div class="flex"><span>${c[0]}</span>` +
+    (c[2] > 1 ? `<span>×${c[2]}</span>` : '') + `</div><div><button type="button" title="Actions" class="actions">` +
+    `<svg class="svg-inline--fa fa-ellipsis-vertical"></svg></button></div></div>` : '';
+  cards.innerHTML = deck.map((c, i) => c[1] === 'main' ? row(c, i) : '').join('');
+  sidecards.innerHTML = sideOpen ? deck.map((c, i) => c[1] === 'sideboard' ? row(c, i) : '').join('') : '';
+  for (const b of document.querySelectorAll('button.actions')) b.addEventListener('click', (ev) => openMenu(+b.closest('.row').dataset.i));
+  for (const r of document.querySelectorAll('#cards .row')) r.addEventListener('mouseenter', () => hoverRow(r));
+}
+sidehead.addEventListener('click', () => { sideOpen = !sideOpen; render(); });
+function openMenu(i) {
+  document.querySelector('.deck-card-ellipsis-menu')?.remove();
+  const m = document.createElement('div');
+  m.className = 'deck-card-ellipsis-menu fixed';
+  m.innerHTML = '<div><button type="button" class="menu-item">View details</button><button type="button" class="menu-item">Edit</button>' +
+                '<button type="button" class="menu-item"> Remove</button></div>';
+  document.body.appendChild(m);
+  m.querySelectorAll('button')[2].addEventListener('click', () => { m.remove(); removeCard(i); });
+}
+async function removeCard(i) {
+  const [name, , copies, linked] = deck[i];
+  if (!(linked || copies > 1)) {  // an unlinked single copy goes at once
+    await api('POST', '/user/lists/42/cards/remove?limit=50', {cards: ids(i).map(id => ({list_card_id: id}))});
+    deck[i][2] = 0; render(); return;
+  }
+  // DeleteCardModal, only in the page while open; "Restore…" shown for a linked copy, checked in a deck
+  const box = document.createElement('div');
+  box.innerHTML = `<div role="dialog" aria-modal="true" aria-labelledby="delete-card-modal-title">
+    <h3 id="delete-card-modal-title">Delete Card</h3><p>Are you sure you want to delete ${name} from this list?</p>
+    <div><label>Qty:</label><input type="number" min="1" max="${copies}" value="1"></div>` +
+    (linked ? `<div><label><input type="checkbox" checked><span>Restore cards into collection in their respective containers</span></label></div>` : '') +
+    `<div><button type="button" class="cancel">Cancel</button><button type="button" class="go"> Delete</button></div></div>`;
+  document.body.appendChild(box);
+  box.querySelector('.cancel').addEventListener('click', () => box.remove());
+  box.querySelector('.go').addEventListener('click', async () => {
+    const n = Math.max(1, Math.min(+box.querySelector('input[type=number]').value || 1, deck[i][2]));
+    const keep = linked && box.querySelector('input[type=checkbox]').checked;
+    await api('POST', '/user/lists/42/cards/remove?limit=50' + (keep ? '&keep_cards=true' : ''),
+              {cards: ids(i).slice(0, n).map(id => ({list_card_id: id}))});
+    deck[i][2] -= n; box.remove(); render();
+  });
+}
 kebab.addEventListener('click', () => menu.hidden = false);
 imp.addEventListener('click', () => { menu.hidden = true; dialog.hidden = false; });
 prev.addEventListener('click', () => { go.hidden = false; });
@@ -95,13 +150,14 @@ match2.addEventListener('click', async () => { await api('PUT', '/user/lists/42/
 // Collection Status of one card, opened from the hover preview ("In deck only" = a copy sits in another deck).
 const inDecks = {'Goblin Guide': [{deck: 'Jace', list: 'Jace - Main', lc: 9001}]};
 let current = null, chosen = null;
-for (const row of document.querySelectorAll('#cards .row')) row.addEventListener('mouseenter', () => {
-  current = row.textContent.trim();
+function hoverRow(row) {
+  current = row.querySelector('span').textContent.trim();
   preview.innerHTML = inDecks[current] ? '<div><button type="button" id="status">o</button><span>In deck only</span></div>'
                                        : '<div><span>Owned</span></div>';
   const b = document.getElementById('status');
   if (b) b.addEventListener('click', () => { tracker.hidden = false; tiles.hidden = true; srcmode.hidden = true; save.disabled = true; });
-});
+}
+render();
 fromdeck.addEventListener('click', () => {
   tiles.hidden = false;
   tiles.innerHTML = (inDecks[current] || []).map(c => `<div class="flex flex-col cursor-pointer rounded-lg" data-lc="${c.lc}">` +
@@ -161,6 +217,8 @@ async def install(ctx) -> None:
             data = DECKS_LISTING
         elif req.method == "GET" and req.url.endswith("/user/collection"):
             data = COLLECTION_LISTING
+        elif "/cards/remove" in req.url:
+            data = {"lists": {"id": 42}}
         elif "/collection/update" in req.url:
             data = {"list": {"id": 42}, "file": {"url": "https://files.example/deck-cards-summary.txt"}}
         elif "/cards" in req.url:

@@ -66,11 +66,13 @@ first turns), compare_with_edhrec, suggest_upgrades (owned swaps first, then pur
 suggest_commanders (which commanders the collection already supports best).
 Always save_draft the decks you build: the user sees them in the CardBrain app and can practice with them.
 Writing to Mythic Tools: mythic_create_deck turns a draft into a real Mythic deck, mythic_add_cards adds cards to
-an existing deck, mythic_update_deck replaces a deck with an edited draft (removals included): the deck CardBrain
-created from that draft, or any deck of the account given as `deck` (to change a deck the user built: get_deck,
-save_draft with the edited list, then mythic_update_deck with deck=...). mythic_delete_deck deletes any deck of the
-account (synced name, or a Mythic URL). For a deck CardBrain did not create, both need deck_name = its exact name
-(given by the preview), on top of confirm=true. Every write needs the user's go-ahead: call with confirm=false, show the
+an existing deck, mythic_update_deck changes a deck to match an edited draft, in place (removals included): the
+deck CardBrain created from that draft, or any deck of the account given as `deck` (to change a deck the user
+built: get_deck, save_draft with the edited list, then mythic_update_deck with deck=...). Cards that stay keep their
+collection link, removed ones go back to their box/binder, new ones are taken from free binder copies; the deck
+keeps its link and games. Only a commander change needs recreate=true (delete + recreate, ask the user first).
+mythic_delete_deck deletes any deck of the account (synced name, or a Mythic URL). For a deck CardBrain did not
+create, deleting or recreating it needs deck_name = its exact name (given by the preview), on top of confirm=true. Every write needs the user's go-ahead: call with confirm=false, show the
 preview, and only call again with confirm=true after the user says yes. mythic_status tells whether the Mythic
 session is connected.
 The collection is physical: a card put in a deck leaves its binder. New and updated decks take their cards from
@@ -78,8 +80,8 @@ free copies in the user's boxes/binders (Mythic "collection status"). A card alr
 taken from it when the user asks: the previews list those cards in `from_other_decks` (offer it), then
 take_from_decks=true on mythic_create_deck / mythic_add_cards, or mythic_take_from_decks for an existing deck.
 The other deck keeps the card marked unowned, so it shows in that deck's shopping list. Otherwise such a card is
-to buy (shopping_list gives the list with prices, ready for Cardmarket). Deleting or rebuilding a
-deck puts its cards back in the box/binder they came from. mythic_link_collection does the same linking for an
+to buy (shopping_list gives the list with prices, ready for Cardmarket). Deleting a deck, or removing
+a card from it, puts the card back in the box/binder it came from. mythic_link_collection does the same linking for an
 existing deck. mythic_discover finds every deck and binder of the account (private ones too) so the user never
 has to paste links.
 
@@ -577,20 +579,23 @@ def build_public_app(svc: Services) -> Starlette:
     async def mythic_update_deck(
         draft_id: Annotated[int, Field(description="Draft holding the new content (save_draft)")],
         deck: Annotated[str | None, Field(description="Mythic deck to replace (synced name/id or URL). Default: the deck CardBrain created from this draft")] = None,
-        deck_name: Annotated[str | None, Field(description="Exact name of that deck, required when CardBrain did not create it (see the preview)")] = None,
+        deck_name: Annotated[str | None, Field(description="Exact name of that deck, required with recreate=true when CardBrain did not create it (see the preview)")] = None,
+        recreate: Annotated[bool, Field(description="Only to change the commander: delete the deck and recreate it (its link and games are lost). Only after the user agreed")] = False,
         confirm: Annotated[bool, Field(description="False = preview (cards added/removed). True only after the user approved")] = False,
     ) -> dict[str, Any]:
-        """Replace a Mythic Tools deck with a draft, removals included. Mythic cannot remove cards by import, so
-        the deck is deleted with its cards returned to their boxes/binders, then recreated from the draft and
-        linked to the collection again: its link changes and the games recorded on it in Mythic are lost (say so
-        in the preview). Works on any deck of the account."""
+        """Change a Mythic Tools deck to match a draft, removals included, in place: removed cards go back to the
+        box/binder they came from, new cards are imported and taken from free binder copies, the other cards keep
+        their collection link, and the deck keeps its link and recorded games. The deck is read again from Mythic
+        first; if it changed since the preview, nothing is done and the new changes are returned (show them again).
+        A commander change cannot be made in place: the preview says so, then recreate=true. Works on any deck of
+        the account."""
         try:
             if not confirm:
-                return {"preview": await svc.mythic.preview_update(draft_id, deck=deck),
+                return {"preview": await svc.mythic.preview_update(draft_id, deck=deck, recreate=recreate),
                         "next": "Montre les ajouts/retraits à l'utilisateur et rappelle l'outil avec confirm=true s'il valide."}
             if not can_write():
                 return NO_WRITE
-            return {"done": await svc.mythic.update_deck(draft_id, deck=deck, deck_name=deck_name)}
+            return {"done": await svc.mythic.update_deck(draft_id, deck=deck, deck_name=deck_name, recreate=recreate)}
         except MythicError as exc:
             return _err(exc)
 

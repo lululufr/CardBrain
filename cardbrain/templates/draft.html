@@ -35,7 +35,7 @@
   </div>
   {% if update.ready %}
   <form method="post" action="/drafts/{{ draft.id }}/mythic/update" class="mt10"
-        data-confirm="Mettre à jour le deck dans Mythic Tools ? Il sera recréé : les cartes retirées retournent dans leurs classeurs, l'historique de parties du deck est perdu.">
+        data-confirm="Mettre à jour le deck dans Mythic Tools ? Les cartes retirées retournent dans leurs classeurs, les nouvelles y sont prises ; les autres ne bougent pas.">
     <input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" class="small">Mettre à jour dans Mythic Tools</button>
   </form>
   {% else %}<p class="small down">{{ update.problems|join(" ; ") }}</p>{% endif %}

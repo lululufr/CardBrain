@@ -399,7 +399,7 @@ def build_admin_app(svc: Services) -> FastAPI:
         update = None
         if draft.get("mythic_url"):
             try:
-                update = await svc.mythic.preview_update(draft_id)
+                update = await svc.mythic.preview_update(draft_id, max_age=None)  # no Mythic read: a page
             except MythicError:
                 update = None
         return render(request, "draft.html", draft=draft, groups=groups, owned=owned, total=total,
@@ -431,8 +431,11 @@ def build_admin_app(svc: Services) -> FastAPI:
             result = await svc.mythic.update_deck(draft_id)
         except MythicError as exc:
             return back(f"/drafts/{draft_id}", err=str(exc))
-        return back(f"/drafts/{draft_id}", ok=f"Deck mis à jour dans Mythic Tools : +{len(result['added'])} / "
-                                              f"-{len(result['removed'])} lignes, cartes retirées rendues aux classeurs.")
+        message = (f"Deck mis à jour dans Mythic Tools : +{len(result['added'])} / -{len(result['removed'])} lignes, "
+                   "cartes retirées rendues à leurs classeurs.")
+        if result.get("warnings"):
+            return back(f"/drafts/{draft_id}", err=message + " " + " ".join(result["warnings"]))
+        return back(f"/drafts/{draft_id}", ok=message)
 
     @app.post("/drafts/{draft_id}/delete", dependencies=[Depends(check_csrf)])
     def draft_delete(draft_id: int):

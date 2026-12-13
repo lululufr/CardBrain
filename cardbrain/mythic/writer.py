@@ -58,6 +58,41 @@ class ImportResult:
 # Global lists Mythic creates for every user that do not hold owned cards.
 NOT_OWNED_LISTS = {"wants", "recent", "wishlist"}
 MATCH = re.compile(r"^\s*Update to Match Collection\s*$")
+# The deck's own ⋮ menu (Import, Update to Match Collection, Delete…). Every card row of the deck page has a ⋮ too,
+# titled "Actions" (component DeckCardEllipsisMenu): never take one of those for the deck menu.
+DECK_MENU = "button:has(svg.fa-ellipsis-vertical):not([title='Actions'])"
+REMOVE = re.compile(r"^\s*Remove\s*$")
+DELETE = re.compile(r"^\s*Delete\s*$")
+CARDS_REMOVE = re.compile(r"/user/lists/\d+/cards/remove(\?|$)")
+BOARD_TITLES = {"sideboard": "Sideboard", "maybeboard": "Maybeboard"}
+
+# Marks (data-cardbrain-row) the row of the deck page showing one of `names` on `board`: the deepest element whose
+# text (or image alt) is the name, then its nearest ancestor holding exactly one card "Actions" button. The deck page
+# lists the main deck, then the Sideboard and Maybeboard sections (h3 headers): a row's board is the last such
+# header before it. Returns how many rows show the card on that board (0: not shown, e.g. a folded section).
+FIND_ROW_JS = """([names, board, titles]) => {
+  const wanted = new Set(names.map(n => n.trim().toLowerCase()));
+  for (const el of document.querySelectorAll('[data-cardbrain-row]')) el.removeAttribute('data-cardbrain-row');
+  const headers = [...document.querySelectorAll('h3')].filter(h => titles[h.textContent.trim()]);
+  const boardOf = (row) => {
+    let found = 'main';
+    for (const h of headers) if (h.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING) found = titles[h.textContent.trim()];
+    return found;
+  };
+  const rows = [];
+  for (const el of document.querySelectorAll('body *')) {
+    if (el.closest('[role=dialog], .deck-card-ellipsis-menu')) continue;
+    const text = (el.tagName === 'IMG' ? el.getAttribute('alt') || '' : el.textContent || '').trim().toLowerCase();
+    if (!wanted.has(text)) continue;
+    if (el.tagName !== 'IMG' && [...el.children].some(c => (c.textContent || '').trim().toLowerCase() === text)) continue;
+    let row = el.parentElement;
+    while (row && row !== document.body && !row.querySelector('button[title="Actions"]')) row = row.parentElement;
+    if (!row || row === document.body || row.querySelectorAll('button[title="Actions"]').length !== 1) continue;
+    if (!rows.includes(row) && boardOf(row) === board) rows.push(row);
+  }
+  if (rows.length) rows[0].setAttribute('data-cardbrain-row', '1');
+  return rows.length;
+}"""
 
 
 def _walk(obj: Any):
@@ -406,6 +441,135 @@ class MythicWriter:
             return result
         return await self._run(run)
 
+    async def update_deck(self, deck_url: str, removals: list[dict[str, Any]], cards_text: str = "",
+                          link_collection: bool = True) -> dict[str, Any]:
+        """Change a deck in place, as a person would on its page: remove cards (each removal {name, names?, board,
+        quantity}; a copy linked to the collection goes back to its box/binder, never out of the collection), then
+        import the new cards and link them to the collection. The deck keeps its link, its games and every card it
+        already holds with its collection link."""
+        if not DECK_URL.match(deck_url):
+            raise MythicError("Lien de deck Mythic Tools invalide.")
+
+        async def run(page: Page):
+            await page.goto(deck_url, wait_until="networkidle")
+            await self._ensure_logged(page)
+            removed, failed = [], []
+            for item in removals:  # removals first: a Commander deck refuses an import past 100 cards
+                wanted = max(1, int(item.get("quantity") or 1))
+                done = {"name": item["name"], "board": item.get("board", "main"), "quantity": 0,
+                        "back_in_collection": 0}
+                try:
+                    for _ in range(wanted):  # one dialog usually removes them all; a direct removal takes one
+                        step = await self._remove_once(page, item, wanted - done["quantity"])
+                        done["quantity"] += step["quantity"]
+                        done["back_in_collection"] += step["quantity"] if step["restored"] else 0
+                        if done["quantity"] >= wanted:
+                            break
+                except Exception as exc:  # one card must not stop the others; the page is reset
+                    if not isinstance(exc, (MythicError, PlaywrightTimeout)):
+                        log.exception("removal failed for %s", item["name"])
+                    failed.append({"name": item["name"], "board": done["board"],
+                                   "quantity": wanted - done["quantity"], "error": _first_line(exc)})
+                    await page.goto(deck_url, wait_until="networkidle")
+                if done["quantity"]:
+                    removed.append(done)
+            result: dict[str, Any] = {"url": deck_url, "removed": removed, "failed_removals": failed}
+            if cards_text.strip():
+                try:
+                    imported = await self._import(page, cards_text)
+                    result.update(added=imported.added, failed_cards=imported.failed)
+                except Exception as exc:  # the removals are done: report, never hide them behind an error
+                    log.exception("import failed during the update of %s", deck_url)
+                    result["import_error"] = f"{type(exc).__name__} : {_first_line(exc)}"
+                    await page.goto(deck_url, wait_until="networkidle")
+            if link_collection:
+                result["collection"] = await self._link_collection_safe(page)
+            return result
+        return await self._run(run, desktop=True)
+
+    async def _card_row(self, page: Page, item: dict[str, Any]):
+        """The row of the deck page showing this card on its board (a folded Sideboard/Maybeboard is opened)."""
+        names = [n for n in dict.fromkeys(item.get("names") or [item["name"], item["name"].split(" // ")[0]]) if n]
+        board = item.get("board") or "main"
+        titles = {v: k for k, v in BOARD_TITLES.items()}
+        found = await page.evaluate(FIND_ROW_JS, [names, board, titles])
+        if not found and board in BOARD_TITLES:
+            title = page.locator("h3").filter(has_text=re.compile(rf"^\s*{BOARD_TITLES[board]}\s*$"))
+            header = page.locator("button").filter(has=title)
+            if await header.count():
+                await header.first.click()
+                await page.wait_for_timeout(800)
+                found = await page.evaluate(FIND_ROW_JS, [names, board, titles])
+        if not found:
+            raise MythicError("carte introuvable sur la page du deck" + ("" if board == "main" else f" ({board})"))
+        return page.locator("[data-cardbrain-row]").first
+
+    async def _remove_once(self, page: Page, item: dict[str, Any], quantity: int) -> dict[str, Any]:
+        """Card ⋮ (Actions) → Remove. Mythic removes an unlinked single copy at once; otherwise it opens its
+        "Delete Card" dialog (quantity, and "Restore cards into collection…" for a linked copy, which must stay
+        checked: unchecked, Mythic deletes the copy from the collection)."""
+        row = await self._card_row(page, item)
+        responses: list = []
+
+        def on_response(r) -> None:
+            if r.request.method == "POST" and CARDS_REMOVE.search(r.url):
+                responses.append(r)
+
+        page.on("response", on_response)
+        try:
+            await row.scroll_into_view_if_needed()
+            await row.hover()
+            await row.locator("button[title='Actions']").first.click()
+            menu = page.locator(".deck-card-ellipsis-menu")
+            try:
+                await menu.first.wait_for(state="visible", timeout=4000)
+                entry = menu.first.locator("button.menu-item").filter(has_text=REMOVE)
+            except PlaywrightTimeout:  # image view: the menu opens inside the card tile
+                entry = row.locator("button").filter(has_text=REMOVE)
+            try:
+                await entry.first.click(timeout=10000)
+            except PlaywrightTimeout as exc:
+                raise MythicError("action « Remove » absente du menu de la carte") from exc
+            dialog = page.locator("[role=dialog][aria-labelledby=delete-card-modal-title]")
+            for _ in range(60):  # up to ~15 s: direct removal, or Mythic's dialog
+                if responses or (await dialog.count() and await dialog.first.is_visible()):
+                    break
+                await page.wait_for_timeout(250)
+            if responses:
+                resp, count, linked = responses[0], 1, False
+            elif await dialog.count():
+                dialog = dialog.first
+                qty = dialog.locator("input[type=number]")
+                count = 1
+                if await qty.count():
+                    most = int(await qty.first.get_attribute("max") or 1)
+                    count = max(1, min(quantity, most))
+                    await qty.first.fill(str(count))
+                keep = dialog.locator("input[type=checkbox]")
+                linked = bool(await keep.count())
+                if linked and not await keep.first.is_checked():
+                    await keep.first.check()
+                if linked and not await keep.first.is_checked():
+                    await dialog.locator("button").filter(has_text=re.compile(r"^\s*Cancel\s*$")).first.click()
+                    raise MythicError("case « Restore cards into collection » impossible à cocher : carte laissée "
+                                      "dans le deck pour ne pas la perdre")
+                async with page.expect_response(
+                    lambda r: r.request.method == "POST" and CARDS_REMOVE.search(r.url) is not None
+                ) as info:
+                    await dialog.locator("button").filter(has_text=DELETE).last.click()
+                resp = await info.value
+            else:
+                raise MythicError("Mythic n'a ni retiré la carte ni ouvert sa fenêtre de suppression")
+        finally:
+            page.remove_listener("response", on_response)
+        if not resp.ok:
+            raise MythicError(f"retrait refusé par Mythic Tools (HTTP {resp.status})")
+        restored = "keep_cards=true" in resp.url
+        if linked and not restored:
+            log.warning("linked card %s removed without keep_cards: %s", item["name"], resp.url)
+        await page.wait_for_timeout(600)  # the list refreshes from the answer
+        return {"quantity": count, "linked": linked, "restored": restored}
+
     async def link_collection(self, deck_url: str) -> dict[str, Any]:
         if not DECK_URL.match(deck_url):
             raise MythicError("Lien de deck Mythic Tools invalide.")
@@ -484,7 +648,7 @@ class MythicWriter:
     async def _link_collection(self, page: Page) -> dict[str, Any]:
         """⋮ → Update to Match Collection: Mythic links every card of the deck that is not linked yet to a free
         copy from the user's boxes/binders (any printing), so the card leaves the binder for this deck."""
-        await page.locator("button:has(svg.fa-ellipsis-vertical)").first.click()
+        await page.locator(DECK_MENU).first.click()
         try:
             await page.locator("button").filter(has_text=MATCH).first.click(timeout=10000)
         except PlaywrightTimeout as exc:
@@ -526,7 +690,7 @@ class MythicWriter:
                 if shown.casefold() != expected_name[:100].strip().casefold():
                     raise MythicError(f"La page ouverte est le deck « {shown} », pas « {expected_name} » : "
                                       "suppression annulée.")
-            await page.locator("button:has(svg.fa-ellipsis-vertical)").first.click()
+            await page.locator(DECK_MENU).first.click()
             await page.locator("button").filter(has_text=re.compile(r"^\s*Delete\s*$")).first.click()
             await page.get_by_placeholder(re.compile("to confirm", re.I)).fill("delete")
             restore = page.locator("label").filter(has_text=re.compile("Restore cards into collection", re.I))
@@ -543,7 +707,7 @@ class MythicWriter:
         return await self._run(run)
 
     async def _import(self, page: Page, cards_text: str) -> ImportResult:
-        await page.locator("button:has(svg.fa-ellipsis-vertical)").first.click()
+        await page.locator(DECK_MENU).first.click()
         await page.locator("button").filter(has_text=re.compile(r"^\s*Import\s*$")).first.click()
         await page.locator("textarea").first.fill(cards_text)
         await page.locator("button:has-text('Import Preview')").first.click()
@@ -567,10 +731,12 @@ class MythicWriter:
         result = payload.get("result") if isinstance(payload, dict) else None
         result = result if isinstance(result, dict) else {}
         failed = [str(f.get("name") if isinstance(f, dict) else f) for f in result.get("failed_cards") or []]
+        # Only a courtesy wait: the import already succeeded. The dialog says "Import Completed" and a toast
+        # "Import completed" (2026-12-13: two matches made a strict locator fail, so the deck was never linked).
         try:
-            await page.get_by_text("Import Completed").wait_for(timeout=15000)
-        except PlaywrightTimeout:
-            pass
+            await page.get_by_text("Import Completed").first.wait_for(timeout=15000)
+        except Exception as exc:
+            log.info("no import confirmation shown: %s", _first_line(exc))
         added = result.get("added")
         if isinstance(added, (list, dict)):
             added = len(added)

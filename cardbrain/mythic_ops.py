@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from . import collection, drafts, store
@@ -339,67 +340,196 @@ class MythicOps:
                                  f"({result['collection'].get('error') or 'raison inconnue'}) : relance-la "
                                  "(mythic_link_collection) ou fais « Update to Match Collection » dans Mythic.")
 
-    # --- replace a deck with a draft (removals included) ----------------------------------------------
+    # --- change a deck to match a draft (removals included) ---------------------------------------------
 
-    async def preview_update(self, draft_id: int, privacy: str | None = None,
-                             deck: str | None = None) -> dict[str, Any]:
+    IN_PLACE = ("Le deck est modifié sur place dans Mythic Tools, comme à la main : les cartes retirées qui étaient "
+                "prises dans la collection retournent dans leur boîte/classeur d'origine, les nouvelles sont importées "
+                "puis prises dans tes classeurs (exemplaires libres). Les autres cartes ne bougent pas et gardent leur "
+                "lien avec la collection ; le lien du deck et ses parties enregistrées sont conservés.")
+    RECREATE = ("Le commandant change : le deck est supprimé (ses cartes retournent dans leurs boîtes/classeurs), "
+                "puis recréé avec la nouvelle liste et relié à la collection. Le lien du deck change, ses parties "
+                "enregistrées dans Mythic sont perdues et les impressions choisies à la main peuvent changer.")
+
+    def _synced_at(self, source_id: int) -> str | None:
+        with self.db.tx() as conn:
+            row = conn.execute("SELECT last_synced_at FROM sources WHERE id = ?", (source_id,)).fetchone()
+        return row["last_synced_at"] if row else None
+
+    def _logged_write(self, url: str) -> dict[str, Any] | None:
+        with self.db.tx() as conn:
+            row = conn.execute("SELECT details FROM mythic_writes WHERE target = ? AND status IN ('ok', 'partial') AND "
+                               "action IN ('create_deck', 'update_deck') ORDER BY id DESC LIMIT 1", (url,)).fetchone()
+        return json.loads(row["details"]) if row and row["details"] else None
+
+    async def _current(self, url: str, source_id: int | None, max_age: int | None) -> dict[str, Any]:
+        """What the Mythic deck holds now, by board. Read again from Mythic when CardBrain's copy is older than
+        `max_age` seconds (None: never), or missing; else the last sync; else the list CardBrain last wrote."""
+        if source_id is None and max_age is not None:
+            source_id = self._register_source(url)  # a deck of the account CardBrain did not sync yet
+        read_error = None
+        if source_id:
+            before = self._synced_at(source_id)
+            old = before and datetime.fromisoformat(before) < datetime.now(UTC) - timedelta(seconds=max_age or 0)
+            if max_age is not None and (not before or old):
+                await self.sync.run([source_id], trigger="mythic")
+                if self._synced_at(source_id) == before:
+                    with self.db.tx() as conn:
+                        row = conn.execute("SELECT last_error FROM sources WHERE id = ?", (source_id,)).fetchone()
+                    read_error = (row["last_error"] if row else None) or "lecture impossible"
+            counts = self._synced_counts(source_id)
+            if counts:
+                return {"counts": counts, "source_id": source_id, "read_at": self._synced_at(source_id),
+                        "read_error": read_error, "source": "mythic"}
+        logged = self._logged_write(url)
+        if logged and logged.get("decklist"):
+            return {"counts": self._counts(await self.analyzer.from_text(logged["decklist"])), "source_id": source_id,
+                    "read_at": None, "read_error": read_error, "source": "journal"}
+        return {"counts": {}, "source_id": source_id, "read_at": None, "read_error": read_error, "source": None}
+
+    async def preview_update(self, draft_id: int, privacy: str | None = None, deck: str | None = None,
+                             recreate: bool = False, max_age: int | None = 600) -> dict[str, Any]:
+        """Changes that make the Mythic deck match the draft. `max_age`: read the deck again from Mythic when
+        CardBrain's copy is older than that (seconds); None reads nothing (fast, for a page)."""
+        plan = await self._plan_update(draft_id, privacy, deck, recreate, max_age)
+        return {k: v for k, v in plan.items() if not k.startswith("_")}
+
+    async def _plan_update(self, draft_id: int, privacy: str | None, deck: str | None, recreate: bool,
+                           max_age: int | None) -> dict[str, Any]:
         with self.db.tx() as conn:
             draft = drafts.get(conn, draft_id)
         if not draft:
             raise MythicError(f"Brouillon {draft_id} introuvable.")
-        url, current_name = draft.get("mythic_url"), None
+        url, current_name, source_id = draft.get("mythic_url"), None, None
         if deck:  # any deck of the account, e.g. one the user built: the draft becomes its new content
             ident = await self._deck_identity(deck)
-            url, current_name = ident["url"], ident["name"]
+            url, current_name, source_id = ident["url"], ident["name"], ident["source_id"]
         elif url:
             with self.db.tx() as conn:
-                row = conn.execute("SELECT name FROM sources WHERE url = ?", (url,)).fetchone()
-            current_name = row["name"] if row else None
+                row = conn.execute("SELECT id, name FROM sources WHERE url = ?", (url,)).fetchone()
+            current_name, source_id = (row["name"], row["id"]) if row else (None, None)
         problems = []
         if not url:
             problems.append("ce brouillon n'est pas encore dans Mythic Tools : crée-le (mythic_create_deck) ou "
-                            "indique le deck Mythic à remplacer (deck)")
-        deck = await self.analyzer.from_text(draft["decklist"], commander=draft["commander"])
-        boards = self._boards(deck)
-        if deck.unresolved:
-            problems.append("cartes non reconnues : " + ", ".join(deck.unresolved))
+                            "indique le deck Mythic à modifier (deck)")
+        new = await self.analyzer.from_text(draft["decklist"], commander=draft["commander"])
+        boards = self._boards(new)
+        if new.unresolved:
+            problems.append("cartes non reconnues : " + ", ".join(new.unresolved))
         if len(boards["commander"]) != 1:
             problems.append("il faut exactement un commandant")
-        old: dict[tuple[str, str], int] = {}
-        if url:
+        current = await self._current(url, source_id, max_age) if url else {
+            "counts": {}, "source_id": None, "read_at": None, "read_error": None, "source": None}
+        old = current["counts"]
+        if url and not current_name and current["source_id"]:
             with self.db.tx() as conn:
-                row = conn.execute("SELECT id FROM sources WHERE url = ?", (url,)).fetchone()
-                logged = conn.execute("SELECT details FROM mythic_writes WHERE target = ? AND status IN ('ok', 'partial') AND "
-                                      "action IN ('create_deck', 'update_deck') ORDER BY id DESC LIMIT 1",
-                                      (url,)).fetchone()
-            if row:  # what Mythic really holds, if it has been synced
-                old = self._synced_counts(row["id"])
-            if not old and logged and json.loads(logged["details"]).get("decklist"):
-                old = self._counts(await self.analyzer.from_text(json.loads(logged["details"])["decklist"]))
-            if privacy is None and logged:
-                privacy = json.loads(logged["details"]).get("privacy")
-        diff = collection._diff(old, self._counts(deck))
+                row = conn.execute("SELECT name FROM sources WHERE id = ?", (current["source_id"],)).fetchone()
+            current_name = row["name"] if row else None
+        logged = self._logged_write(url) if url else None
+        if privacy is None and logged:
+            privacy = logged.get("privacy")
+        diff = collection._diff(old, self._counts(new))
+        old_cmd = sorted(n for b, n in old if b == "commander")
+        new_cmd = sorted(n for _, n in boards["commander"])
+        commander_change = bool(old) and old_cmd != new_cmd
+        if url and not old:
+            problems.append("contenu actuel du deck inconnu (" + (current["read_error"] or "jamais lu") + ") : lance "
+                            "trigger_sync sur ce deck, puis réessaie")
+        if commander_change and not recreate:
+            problems.append(f"le commandant change ({' + '.join(old_cmd) or '?'} → {' + '.join(new_cmd)}) : Mythic ne "
+                            "permet pas de le changer sur place. Si l'utilisateur accepte que le deck soit supprimé "
+                            "puis recréé (lien et parties perdus), rappelle avec recreate=true")
         created = self._created_by_cardbrain(url) if url else None
-        return {
+        method = "recreate" if recreate else "in_place"
+        preview = {
             "action": "update_deck", "draft_id": draft_id, "deck_url": url, "name": draft["name"],
-            "replaces_deck": current_name, "created_by_cardbrain": created,
-            "confirm_with": None if created or not url else {"deck_name": current_name},
+            "deck": current_name, "replaces_deck": current_name, "created_by_cardbrain": created, "method": method,
+            "confirm_with": {"deck_name": current_name} if recreate and url and not created else None,
             "commander": boards["commander"][0][1] if boards["commander"] else None,
             "privacy": privacy or "unlisted",
+            "current_from": {"mythic": f"Mythic Tools, lu le {current['read_at']}",
+                             "journal": "dernière liste écrite par CardBrain (deck pas encore relu)"}.get(current["source"]),
             "added": [f"{x['quantity']} {x['name']} ({x['board']})" for x in diff["added"]],
             "removed": [f"{x['quantity']} {x['name']} ({x['board']})" for x in diff["removed"]],
             "problems": problems, "ready": not problems and bool(diff["added"] or diff["removed"]),
-            "how": "Mythic Tools ne sait pas retirer des cartes par import : le deck est supprimé en remettant ses "
-                   "cartes dans leurs boîtes/classeurs d'origine, puis recréé avec la nouvelle liste et relié à la "
-                   "collection. Le lien du deck change et ses parties enregistrées dans Mythic sont perdues.",
-            "shopping": self._shopping(deck),
+            "how": self.RECREATE if recreate else self.IN_PLACE,
+            "shopping": self._shopping(new),
         }
+        if url:  # what the user is shown: a confirmation applies these changes, not others
+            self._set_setting(f"update_preview:{draft_id}", {"url": url, "added": preview["added"],
+                                                              "removed": preview["removed"]})
+        preview["_diff"] = diff
+        return preview
 
     async def update_deck(self, draft_id: int, privacy: str | None = None, deck: str | None = None,
-                          deck_name: str | None = None) -> dict[str, Any]:
-        preview = await self.preview_update(draft_id, privacy, deck)
+                          deck_name: str | None = None, recreate: bool = False) -> dict[str, Any]:
+        # Only the changes the user was shown: read the deck again right before changing it (it may have been edited
+        # in Mythic since), and stop if the changes differ from the last preview of this draft.
+        shown = self._setting(f"update_preview:{draft_id}")
+        preview = await self._plan_update(draft_id, privacy, deck, recreate, max_age=60)
         if not preview["ready"]:
             raise MythicError("Mise à jour impossible : " + (" ; ".join(preview["problems"]) or "aucun changement"))
+        if shown and shown.get("url") == preview["deck_url"] and (
+                shown.get("added"), shown.get("removed")) != (preview["added"], preview["removed"]):
+            raise MythicError("Le deck (dans Mythic Tools) ou le brouillon a changé depuis l'aperçu : rien n'a été "
+                              "modifié. Changements "
+                              "à faire maintenant : ajouts " + (", ".join(preview["added"]) or "aucun") + " ; retraits "
+                              + (", ".join(preview["removed"]) or "aucun") + ". Montre-les à l'utilisateur et "
+                              "relance après son accord.")
+        if recreate:
+            return await self._recreate(draft_id, preview, deck_name)
+        return await self._update_in_place(draft_id, preview)
+
+    async def _update_in_place(self, draft_id: int, preview: dict[str, Any]) -> dict[str, Any]:
+        url, diff = preview["deck_url"], preview["_diff"]
+        removals = self._with_names([{"name": x["name"], "board": x["board"], "quantity": x["quantity"]}
+                                     for x in diff["removed"] if x["board"] != "commander"])
+        added = {b: [(x["quantity"], x["name"]) for x in diff["added"] if x["board"] == b]
+                 for b in ("main", "sideboard", "maybeboard")}
+        text = decklist_text(added["main"], added["sideboard"], added["maybeboard"])
+        with self.db.tx() as conn:
+            draft = drafts.get(conn, draft_id)
+        try:
+            result = await self.writer.update_deck(url, removals, text)
+        except MythicError as exc:
+            self._log("update_deck", url, "error", {"draft_id": draft_id, "error": str(exc),
+                                                    "added": preview["added"], "removed": preview["removed"]})
+            raise
+        warnings = []
+        if result.get("failed_removals"):
+            warnings.append("Pas retirées (à retirer à la main dans Mythic, en gardant « Restore cards into "
+                            "collection » coché) : " + ", ".join(f"{x['quantity']} {x['name']} ({x['board']}) — "
+                                                                  f"{x['error']}" for x in result["failed_removals"]))
+        if result.get("import_error"):
+            warnings.append(f"Import des nouvelles cartes échoué ({result['import_error']}) : relance "
+                            "mythic_add_cards avec : " + ", ".join(preview["added"]))
+        if result.get("failed_cards"):
+            warnings.append("Cartes non reconnues par Mythic à l'import : " + ", ".join(result["failed_cards"]))
+        if (result.get("collection") or {}).get("linked_to_collection") is False:
+            warnings.append("Nouvelles cartes pas encore prises dans les classeurs ("
+                            f"{result['collection'].get('error') or 'raison inconnue'}) : relance "
+                            "mythic_link_collection.")
+        # The writer's detail (copies removed and how many went back to a binder, cards imported) is kept apart
+        # from the changes the user approved.
+        done = {**{k: v for k, v in result.items() if k not in ("removed", "added")},
+                "method": "in_place", "added": preview["added"], "removed": preview["removed"],
+                "removed_in_mythic": result.get("removed", []), "imported": result.get("added"),
+                "cards_back_in_collection": sum(x.get("back_in_collection", 0) for x in result.get("removed", []))}
+        if warnings:
+            done["warnings"] = warnings
+        self._log("update_deck", url, "partial" if warnings else "ok", {
+            "draft_id": draft_id, "decklist": draft["decklist"], "name": preview["deck"] or draft["name"], **done})
+        with self.db.tx() as conn:
+            conn.execute("UPDATE drafts SET mythic_url = ? WHERE id = ?", (url, draft_id))
+        self._set_setting(f"update_preview:{draft_id}", None)
+        source_id = self._register_source(url)
+        if source_id:
+            self._resync([source_id])
+        done["synced_in_cardbrain"] = bool(source_id)
+        return done
+
+    async def _recreate(self, draft_id: int, preview: dict[str, Any], deck_name: str | None) -> dict[str, Any]:
+        """Delete then recreate (only way to change the commander): cards back in their boxes/binders, then taken
+        again by the new deck."""
         old_url = preview["deck_url"]
         self._check_name(old_url, preview["replaces_deck"], deck_name, "le remplacer")
         with self.db.tx() as conn:
@@ -424,11 +554,12 @@ class MythicOps:
         details = {"draft_id": draft_id, "decklist": draft["decklist"], "replaces": old_url, **result}
         self._log("create_deck", result["url"], self._write_status(result), details)
         self._log("update_deck", result["url"], self._write_status(result),
-                  {**details, "added": preview["added"], "removed": preview["removed"]})
+                  {**details, "method": "recreate", "added": preview["added"], "removed": preview["removed"]})
         with self.db.tx() as conn:
             conn.execute("UPDATE drafts SET mythic_url = ? WHERE id = ?", (result["url"], draft_id))
+        self._set_setting(f"update_preview:{draft_id}", None)
         self._after_write(result)
-        result.update(replaces=old_url, added=preview["added"], removed=preview["removed"],
+        result.update(method="recreate", replaces=old_url, added=preview["added"], removed=preview["removed"],
                       cards_back_in_collection=deleted.get("cards_back_in_collection"))
         return result
 
