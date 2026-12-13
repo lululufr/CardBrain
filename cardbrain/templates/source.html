@@ -53,7 +53,7 @@
   {% endif %}
 </section>
 
-{% set has_history = game_stats or (changes and changes.added is defined) %}
+{% set has_history = game_stats or (history and history.versions) or (changes and changes.added is defined) %}
 {% set has_shopping = shopping and shopping.cards %}
 {% set deck_size = (src.counts.get("commander", 0) + src.counts.get("main", 0)) if src.deck else (src.counts.values()|sum) %}
 {% set tabs = [("cards", "Cartes", deck_size, false)] %}
@@ -150,7 +150,24 @@
     {% endfor %}
   </dl>
   {% endif %}
-  {% if changes and changes.added is defined %}
+  {% if history and history.versions %}
+  {% set origins = {"start": "première version connue", "cardbrain": "par Claude", "mythic": "à la main dans Mythic"} %}
+  <h2 class="{{ 'mt10' if game_stats }}">Versions</h2>
+  {% if history.pending %}<p class="hint mt0">{{ history.pending.version }} : changement fait, enregistré à la prochaine synchro{% if history.pending.request %} (« {{ history.pending.request }} »){% endif %}.</p>{% endif %}
+  {% for v in history.versions %}
+  <div class="{{ 'mt10' if not loop.first }}">
+    <p class="mt0"><strong>{{ v.version }}</strong> · {{ v.at|dt }} · <span class="hint">{{ origins.get(v.origin, v.origin) }}</span></p>
+    {% if v.request %}<p class="small mt0">« {{ v.request }} »</p>{% endif %}
+    {% if v.summary %}<p class="small hint mt0">{{ v.summary }}</p>{% endif %}
+    {% if v.added or v.removed %}
+    <ul class="small">
+      {% for c in v.added %}<li class="up">+{{ c.quantity }} {{ c.name }}{% if c.board != "main" %} ({{ fr.board.get(c.board, c.board)|lower }}){% endif %}</li>{% endfor %}
+      {% for c in v.removed %}<li class="down">−{{ c.quantity }} {{ c.name }}{% if c.board != "main" %} ({{ fr.board.get(c.board, c.board)|lower }}){% endif %}</li>{% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+  {% endfor %}
+  {% elif changes and changes.added is defined %}
   <h2 class="{{ 'mt10' if game_stats }}">Derniers changements</h2>
   <p class="hint mt0">Entre le {{ changes["from"]|dt }} et le {{ changes.to|dt }}</p>
   <ul class="small">

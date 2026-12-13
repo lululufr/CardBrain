@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
-from . import alerts, arena, backup, collection, drafts, library, prices, store, updates
+from . import alerts, arena, backup, collection, drafts, library, prices, store, updates, versions
 from .config import Settings
 from .external.http import ExternalError
 from .db import Database, utcnow
@@ -315,9 +315,13 @@ def build_admin_app(svc: Services) -> FastAPI:
                 commander_img = cards[0]["image_url"]
                 break
         shopping = linked = None
+        history = None
         with db.tx() as conn:
             changes = collection.deck_changes(conn, source_id)
             stats_row = conn.execute("SELECT stats FROM decks WHERE source_id = ?", (source_id,)).fetchone()
+            if contents["kind"] == "deck":
+                url = conn.execute("SELECT url FROM sources WHERE id = ?", (source_id,)).fetchone()["url"]
+                history = versions.history(conn, url, limit=20)
             if contents["kind"] == "deck":
                 row = conn.execute("SELECT SUM(quantity) AS n, SUM(COALESCE(linked_qty, 0)) AS l FROM entries "
                                    "WHERE source_id = ? AND board IN ('commander', 'main')", (source_id,)).fetchone()
@@ -326,7 +330,7 @@ def build_admin_app(svc: Services) -> FastAPI:
                     shopping = collection.shopping_list(conn, deck)
         game_stats = json.loads(stats_row["stats"]) if stats_row and stats_row["stats"] else None
         return render(request, "source.html", src=contents, analysis=analysis, commander_img=commander_img,
-                      changes=changes, game_stats=game_stats, shopping=shopping, linked=linked,
+                      changes=changes, history=history, game_stats=game_stats, shopping=shopping, linked=linked,
                       can_write=svc.mythic.writer.configured, back_url="/", back_label="Decks")
 
     @app.get("/library", response_class=HTMLResponse)
@@ -588,6 +592,8 @@ def build_admin_app(svc: Services) -> FastAPI:
         with db.tx() as conn:
             row = conn.execute("SELECT url FROM sources WHERE id = ?", (source_id,)).fetchone()
             store.delete_source(conn, source_id)
+            if row:
+                versions.forget(conn, row["url"])  # the deck's history leaves CardBrain with it
         if row:
             svc.mythic.ignore_source(row["url"])  # the automatic discovery will not add it back
         return back(ok="Source retirée (elle ne sera pas réajoutée par la découverte automatique).")

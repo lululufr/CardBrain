@@ -927,6 +927,45 @@ class MythicWriter:
                 pass
         return {"linked_to_collection": True, "cards_taken": taken}
 
+    async def rename_deck(self, deck_url: str, new_name: str, expected_name: str | None = None) -> dict[str, Any]:
+        """Rename a deck through its edit page (/decks/<id>/edit, the deck form of the real app, read 2026-12-13:
+        "Deck Name" field, save button with the floppy-disk icon, PUT /deck/<id>). With `expected_name`, the form
+        must show that name first, otherwise nothing is changed. Only the name is touched: the form sends back the
+        rest of the deck as it loaded it."""
+        if not DECK_URL.match(deck_url):
+            raise MythicError("Lien de deck Mythic Tools invalide.")
+        new_name = new_name.strip()[:100]
+        if not new_name:
+            raise MythicError("Nouveau nom de deck vide.")
+        deck_key = deck_url.rstrip("/").rsplit("/", 1)[1]
+
+        async def run(page: Page):
+            await page.goto(f"{SITE}/decks/{deck_key}/edit", wait_until="networkidle")
+            await self._ensure_logged(page)
+            box = page.get_by_placeholder("Deck Name").first
+            try:  # the form is filled once the deck is read
+                await page.wait_for_function(
+                    "() => { const i = document.querySelector('input[placeholder=\"Deck Name\"]');"
+                    " return !!i && i.value.trim().length > 0; }", timeout=20000)
+            except PlaywrightTimeout as exc:
+                raise MythicError("La page de modification du deck ne s'est pas chargée : nom inchangé.") from exc
+            shown = (await box.input_value()).strip()
+            if expected_name and shown.casefold() != expected_name[:100].strip().casefold():
+                raise MythicError(f"La page ouverte est le deck « {shown} », pas « {expected_name} » : "
+                                  "renommage annulé.")
+            if shown == new_name:
+                return {"url": deck_url, "name": new_name, "previous_name": shown, "changed": False}
+            await box.fill(new_name)
+            save = page.locator("button:has(svg.fa-floppy-disk):visible")
+            async with page.expect_response(lambda r: r.request.method == "PUT" and re.match(
+                    rf"^{re.escape(API)}/deck/[^/?]+(\?|$)", r.url) is not None) as info:
+                await save.last.click()
+            resp = await info.value
+            if not resp.ok:
+                raise MythicError(f"Mythic Tools a refusé le renommage du deck (HTTP {resp.status}).")
+            return {"url": deck_url, "name": new_name, "previous_name": shown, "changed": True}
+        return await self._run(run)
+
     async def delete_deck(self, deck_url: str, expected_name: str | None = None) -> dict[str, Any]:
         """Delete a deck, its linked cards going back to their boxes/binders. With `expected_name`, the deck page
         must carry that name (page title "<name> | Mythic Tools"), otherwise nothing is deleted."""

@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from cardbrain import drafts
+from cardbrain import drafts, versions
 from cardbrain.mythic.writer import MythicError, MythicWriter, decklist_text, parse_session
 from cardbrain.mythic_ops import MythicOps
 
@@ -199,6 +199,26 @@ async def test_unexpected_browser_error_is_readable(tmp_path):
         await writer.create_deck(name="X", commander=None)
 
 
+async def test_rename_deck_through_its_edit_page(writer):
+    await writer.import_session(SESSION)
+    url = "https://mythic.tools/user/5V7gN6/deck/newdeck"
+    fake_mythic.STATE["deck_name"] = "Eirdu"
+    # the form shows another deck's name: nothing is saved
+    with pytest.raises(MythicError, match="pas « Lyra » : renommage annulé"):
+        await writer.rename_deck(url, "Lyra v3", expected_name="Lyra")
+    assert not any(c[0] == "PUT" and c[1].startswith("/deck/") for c in fake_mythic.STATE["calls"])
+    done = await writer.rename_deck(url, "Eirdu v2", expected_name="eirdu")
+    assert done == {"url": url, "name": "Eirdu v2", "previous_name": "Eirdu", "changed": True}
+    puts = [c for c in fake_mythic.STATE["calls"] if c[0] == "PUT" and c[1].startswith("/deck/")]
+    assert [(c[1], c[2]["name"]) for c in puts] == [("/deck/2103999", "Eirdu v2")]  # the visible form button
+    fake_mythic.STATE["deck_name"] = "Eirdu v2"
+    same = await writer.rename_deck(url, "Eirdu v2")
+    assert same["changed"] is False and len([c for c in fake_mythic.STATE["calls"] if c[0] == "PUT"
+                                             and c[1].startswith("/deck/")]) == 1
+    with pytest.raises(MythicError, match="invalide"):
+        await writer.rename_deck("https://evil.example/deck/1", "X")
+
+
 async def test_not_logged_in_is_reported(writer):
     writer.profile_dir.mkdir(parents=True)
     (writer.profile_dir / "x").write_text("x")
@@ -249,6 +269,10 @@ class FakeWriter:
                                          "back_in_collection": r["quantity"]} for r in removals],
                 "failed_removals": [], "added": cards_text.count("\n") + 1 if cards_text else 0,
                 "failed_cards": [], "collection": {"linked_to_collection": True, "cards_taken": 1}}
+
+    async def rename_deck(self, url, new_name, expected_name=None):
+        self.renamed = [*getattr(self, "renamed", []), (url, new_name, expected_name)]
+        return {"url": url, "name": new_name, "previous_name": expected_name, "changed": True}
 
     async def delete_deck(self, url, expected_name=None):
         self.deleted.append(url)
@@ -536,6 +560,10 @@ async def test_ops_delete_or_change_a_deck_the_user_built(db, svc, fetcher):
     done = await ops.update_deck(d["id"], deck="Jace")
     url, removals, text = fake.updated[0]
     assert url == DECK_URL and text == "" and done["url"] == DECK_URL and fake.deleted == []
+    # the change is the deck's next version, carried by its name in Mythic; the Goblin Guide the user added by hand
+    # in Mythic, seen when the deck was read again, is a sub-version of v1
+    assert done["version"] == {"version": "v2", "previous_version": "v1.1", "renamed": "Jace v2"}
+    assert fake.renamed == [(DECK_URL, "Jace v2", "Jace")]
     assert [(r["name"], r["board"]) for r in removals] == [("Sol Ring", "main"), ("Expressive Iteration", "maybeboard")]
     assert removals[0]["names"][0] == "Sol Ring"  # every name the deck page may show
     with db.tx() as conn:
@@ -552,14 +580,21 @@ async def test_ops_delete_or_change_a_deck_the_user_built(db, svc, fetcher):
         await ops.update_deck(new_cmd["id"], deck="Jace")
     up = await ops.preview_update(new_cmd["id"], deck="Jace", recreate=True)
     assert up["ready"] and up["method"] == "recreate" and up["confirm_with"] == {"deck_name": "Jace"}
+    assert up["version"] == {"now": "v1.1", "next": "v3", "rename_to": "Gobelins v3"}  # v2 not seen by a sync yet
     with pytest.raises(MythicError, match="deck_name"):
         await ops.update_deck(new_cmd["id"], deck="Jace", recreate=True)
     done = await ops.update_deck(new_cmd["id"], deck="Jace", deck_name="jace", recreate=True)
-    assert fake.deleted == [DECK_URL] and fake.expected_names == ["Jace"] and fake.created[0]["name"] == "Gobelins"
-    assert done["method"] == "recreate"
+    assert fake.deleted == [DECK_URL] and fake.expected_names == ["Jace"] and fake.created[0]["name"] == "Gobelins v3"
+    assert done["method"] == "recreate" and done["version"]["version"] == "v3"
     with db.tx() as conn:
         assert drafts.get(conn, new_cmd["id"])["mythic_url"] == done["url"]
         assert conn.execute("SELECT 1 FROM sources WHERE url = ?", (DECK_URL,)).fetchone() is None
+        # the history follows the recreated deck
+        history = versions.history(conn, done["url"])
+        assert [v["version"] for v in history["versions"]] == ["v1.1", "v1"] and history["pending"]["version"] == "v3"
+        assert history["versions"][0]["origin"] == "mythic" and history["versions"][0]["added"] == [
+            {"board": "main", "name": "Goblin Guide", "quantity": 1}]
+        assert versions.history(conn, DECK_URL)["total"] == 0
 
 
 async def test_ops_discovery_adds_new_sources_and_respects_removals(db, svc):

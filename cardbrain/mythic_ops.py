@@ -7,7 +7,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from . import collection, drafts, store
+from . import collection, drafts, store, versions
 from .analysis import Deck, DeckAnalyzer, parse_decklist
 from .db import Database, utcnow
 from .mythic.links import InvalidLinkError, parse_link
@@ -190,6 +190,7 @@ class MythicOps:
             "take_from_decks": take_from_decks,
             "from_other_decks": from_decks,
             "shopping": self._shopping(deck, from_decks["moves"] if take_from_decks else None),
+            "version": {"now": None, "next": versions.first(draft["name"])["next"]},
         }
 
     def _shopping(self, deck: Deck, moved: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -283,7 +284,8 @@ class MythicOps:
         self._resync([preview["source_id"]])
         return result
 
-    async def push_draft(self, draft_id: int, privacy: str = "unlisted", take_from_decks: bool = False) -> dict[str, Any]:
+    async def push_draft(self, draft_id: int, privacy: str = "unlisted", take_from_decks: bool = False,
+                         request: str | None = None, summary: str | None = None) -> dict[str, Any]:
         preview = await self.preview_draft(draft_id, privacy, take_from_decks)
         if not preview["ready"]:
             raise MythicError("Impossible de créer le deck : " + " ; ".join(preview["problems"]))
@@ -305,9 +307,14 @@ class MythicOps:
             self._log("create_deck", None, "error", {"draft_id": draft_id, "error": str(exc)})
             raise
         self._log("create_deck", result["url"], self._write_status(result),
-                  {"draft_id": draft_id, "decklist": draft["decklist"], **result})
+                  {"draft_id": draft_id, "decklist": draft["decklist"], "request": request, "summary": summary,
+                   **result})
+        first = versions.first(draft["name"])
         with self.db.tx() as conn:
             drafts.link(conn, draft_id, result["url"])
+            versions.expect(conn, result["url"], major=first["major"], name=draft["name"], request=request,
+                            summary=summary)
+        result["version"] = {"version": first["next"]}
         moves = preview["from_other_decks"]["moves"]
         if take_from_decks and moves and not result.get("error_after_create"):
             await self._take_after_write(result, moves)
@@ -339,6 +346,41 @@ class MythicOps:
             result["warning"] = ("Deck écrit, mais la liaison avec la collection a échoué "
                                  f"({result['collection'].get('error') or 'raison inconnue'}) : relance-la "
                                  "(mythic_link_collection) ou, dans Mythic, ⋮ → Collection Status → Apply actions based on collection.")
+
+    # --- versions (cardbrain/versions.py) --------------------------------------------------------------
+
+    def _upcoming(self, url: str | None, name: str | None) -> dict[str, Any]:
+        with self.db.tx() as conn:
+            return versions.upcoming(conn, url, name)
+
+    @staticmethod
+    def _version_preview(up: dict[str, Any]) -> dict[str, Any]:
+        out = {"now": up["now"], "next": up["next"]}
+        if up.get("new_name") and up["new_name"] != up.get("name"):
+            out["rename_to"] = up["new_name"]
+        return out
+
+    async def _new_version(self, url: str, name: str | None, request: str | None,
+                           summary: str | None) -> dict[str, Any]:
+        """A change was just made to this deck through CardBrain: it becomes the deck's next version (recorded by the
+        sync that follows, with the user's request), and the deck is renamed in Mythic to carry it ("Eirdu v5"). A
+        failed renaming is reported, never raised: the change itself is done."""
+        with self.db.tx() as conn:
+            up = versions.upcoming(conn, url, name)
+            versions.expect(conn, url, major=up["major"], name=up["new_name"], request=request, summary=summary)
+        out: dict[str, Any] = {"version": up["next"], "previous_version": up["now"]}
+        if not name or not up["new_name"] or up["new_name"] == name:
+            return out
+        try:
+            renamed = await self.writer.rename_deck(url, up["new_name"], expected_name=name)
+        except MythicError as exc:
+            self._log("rename_deck", url, "error", {"from": name, "to": up["new_name"], "error": str(exc)})
+            out["rename_error"] = (f"Deck pas renommé « {up['new_name']} » dans Mythic ({exc}) : renomme-le à la "
+                                   "main, ou il le sera au prochain changement.")
+            return out
+        self._log("rename_deck", url, "ok", {"from": name, "to": up["new_name"]})
+        out["renamed"] = renamed["name"]
+        return out
 
     # --- change a deck to match a draft (removals included) ---------------------------------------------
 
@@ -456,6 +498,11 @@ class MythicOps:
             "how": self.RECREATE if recreate else self.IN_PLACE,
             "shopping": self._shopping(new),
         }
+        if url:  # the version this change makes, and the deck's new name in Mythic (recreate: the draft's name)
+            up = self._upcoming(url, current_name)
+            if recreate:
+                up["name"], up["new_name"] = current_name, versions.versioned_name(draft["name"], up["major"])
+            preview["version"] = self._version_preview(up)
         if url:  # what the user is shown: a confirmation applies these changes, not others
             self._set_setting(f"update_preview:{draft_id}", {"url": url, "added": preview["added"],
                                                               "removed": preview["removed"]})
@@ -463,7 +510,8 @@ class MythicOps:
         return preview
 
     async def update_deck(self, draft_id: int, privacy: str | None = None, deck: str | None = None,
-                          deck_name: str | None = None, recreate: bool = False) -> dict[str, Any]:
+                          deck_name: str | None = None, recreate: bool = False, request: str | None = None,
+                          summary: str | None = None) -> dict[str, Any]:
         # Only the changes the user was shown: read the deck again right before changing it (it may have been edited
         # in Mythic since), and stop if the changes differ from the last preview of this draft.
         shown = self._setting(f"update_preview:{draft_id}")
@@ -478,10 +526,11 @@ class MythicOps:
                               + (", ".join(preview["removed"]) or "aucun") + ". Montre-les à l'utilisateur et "
                               "relance après son accord.")
         if recreate:
-            return await self._recreate(draft_id, preview, deck_name)
-        return await self._update_in_place(draft_id, preview)
+            return await self._recreate(draft_id, preview, deck_name, request, summary)
+        return await self._update_in_place(draft_id, preview, request, summary)
 
-    async def _update_in_place(self, draft_id: int, preview: dict[str, Any]) -> dict[str, Any]:
+    async def _update_in_place(self, draft_id: int, preview: dict[str, Any], request: str | None = None,
+                               summary: str | None = None) -> dict[str, Any]:
         url, diff = preview["deck_url"], preview["_diff"]
         removals = self._with_names([{"name": x["name"], "board": x["board"], "quantity": x["quantity"]}
                                      for x in diff["removed"] if x["board"] != "commander"])
@@ -519,23 +568,32 @@ class MythicOps:
         if warnings:
             done["warnings"] = warnings
         self._log("update_deck", url, "partial" if warnings else "ok", {
-            "draft_id": draft_id, "decklist": draft["decklist"], "name": preview["deck"] or draft["name"], **done})
+            "draft_id": draft_id, "decklist": draft["decklist"], "name": preview["deck"] or draft["name"],
+            "request": request, "summary": summary, **done})
         with self.db.tx() as conn:
             drafts.link(conn, draft_id, url)
         self._set_setting(f"update_preview:{draft_id}", None)
+        done["version"] = await self._new_version(url, preview["deck"], request, summary)
+        if done["version"].get("rename_error"):
+            done.setdefault("warnings", []).append(done["version"]["rename_error"])
         source_id = self._register_source(url)
         if source_id:
             self._resync([source_id])
         done["synced_in_cardbrain"] = bool(source_id)
         return done
 
-    async def _recreate(self, draft_id: int, preview: dict[str, Any], deck_name: str | None) -> dict[str, Any]:
+    async def _recreate(self, draft_id: int, preview: dict[str, Any], deck_name: str | None,
+                        request: str | None = None, summary: str | None = None) -> dict[str, Any]:
         """Delete then recreate (only way to change the commander): cards back in their boxes/binders, then taken
-        again by the new deck."""
+        again by the new deck, which is the next version of the old one (its history follows it; its name is the
+        draft's, with the version)."""
         old_url = preview["deck_url"]
         self._check_name(old_url, preview["replaces_deck"], deck_name, "le remplacer")
         with self.db.tx() as conn:
             draft = drafts.get(conn, draft_id)
+            versions.ensure_start(conn, old_url)
+            up = versions.upcoming(conn, old_url, preview["replaces_deck"])
+        new_name = versions.versioned_name(draft["name"], up["major"])
         deck = await self.analyzer.from_text(draft["decklist"], commander=draft["commander"])
         boards = self._boards(deck)
         text = decklist_text(boards["main"], boards["sideboard"], boards["maybeboard"])
@@ -547,7 +605,7 @@ class MythicOps:
         self._log("delete_deck", old_url, "ok", {**deleted, "reason": "update", "draft_id": draft_id})
         self._forget_deck(old_url, keep_drafts=True)
         try:
-            result = await self.writer.create_deck(name=draft["name"], commander=preview["commander"],
+            result = await self.writer.create_deck(name=new_name, commander=preview["commander"],
                                                    privacy=preview["privacy"], cards_text=text)
         except MythicError as exc:
             self._log("update_deck", old_url, "error", {"step": "create", "error": str(exc), "draft_id": draft_id})
@@ -556,9 +614,13 @@ class MythicOps:
         details = {"draft_id": draft_id, "decklist": draft["decklist"], "replaces": old_url, **result}
         self._log("create_deck", result["url"], self._write_status(result), details)
         self._log("update_deck", result["url"], self._write_status(result),
-                  {**details, "method": "recreate", "added": preview["added"], "removed": preview["removed"]})
+                  {**details, "method": "recreate", "added": preview["added"], "removed": preview["removed"],
+                   "request": request, "summary": summary})
         with self.db.tx() as conn:
             drafts.link(conn, draft_id, result["url"])
+            versions.move(conn, old_url, result["url"])
+            versions.expect(conn, result["url"], major=up["major"], name=new_name, request=request, summary=summary)
+        result["version"] = {"version": up["next"], "previous_version": up["now"], "renamed": new_name}
         self._set_setting(f"update_preview:{draft_id}", None)
         self._after_write(result)
         result.update(method="recreate", replaces=old_url, added=preview["added"], removed=preview["removed"],
@@ -576,6 +638,7 @@ class MythicOps:
             if keep_drafts:
                 conn.execute("UPDATE drafts SET mythic_url = NULL, mythic_fp = NULL WHERE mythic_url = ?", (url,))
                 return []
+            versions.forget(conn, url)
             gone = [r["name"] for r in conn.execute("SELECT name FROM drafts WHERE mythic_url = ?", (url,))]
             conn.execute("DELETE FROM drafts WHERE mythic_url = ?", (url,))
         return gone
@@ -687,13 +750,22 @@ class MythicOps:
             "count": sum(q for b in ("main", "sideboard", "maybeboard") for q, _ in boards[b]),
             "problems": ["cartes non reconnues : " + ", ".join(deck.unresolved)] if deck.unresolved else [],
             "ready": not deck.unresolved and bool(parse_decklist(decklist)),
+            "version": self._version_preview(self._upcoming(url, self._source_name(source_id))),
             "note": "Les cartes sont ajoutées puis reliées à la collection (exemplaires libres de tes classeurs"
                     + (", puis ceux de tes autres decks : voir from_other_decks). " if take_from_decks else
                        " ; take_from_decks=true pour prendre aussi dans tes autres decks, voir from_other_decks). ")
                     + "Pour retirer des cartes d'un deck créé par CardBrain : modifie son brouillon puis mythic_update_deck.",
         }
 
-    async def add_cards(self, target: str, decklist: str, take_from_decks: bool = False) -> dict[str, Any]:
+    def _source_name(self, source_id: int | None) -> str | None:
+        if not source_id:
+            return None
+        with self.db.tx() as conn:
+            row = conn.execute("SELECT name FROM sources WHERE id = ?", (source_id,)).fetchone()
+        return row["name"] if row else None
+
+    async def add_cards(self, target: str, decklist: str, take_from_decks: bool = False, request: str | None = None,
+                        summary: str | None = None) -> dict[str, Any]:
         preview = await self.preview_add(target, decklist, take_from_decks)
         if not preview["ready"]:
             raise MythicError("Ajout impossible : " + (" ; ".join(preview["problems"]) or "liste vide"))
@@ -705,7 +777,12 @@ class MythicOps:
         except MythicError as exc:
             self._log("add_cards", preview["deck_url"], "error", {"error": str(exc), "cards": preview["cards"]})
             raise
-        self._log("add_cards", preview["deck_url"], "ok", {**result, "cards": preview["cards"]})
+        self._log("add_cards", preview["deck_url"], "ok", {**result, "cards": preview["cards"], "request": request,
+                                                            "summary": summary})
+        result["version"] = await self._new_version(preview["deck_url"], self._source_name(preview["source_id"]),
+                                                    request, summary)
+        if result["version"].get("rename_error"):
+            result["warning"] = result["version"]["rename_error"]
         moves = preview["from_other_decks"]["moves"]
         if take_from_decks and moves:
             await self._take_after_write(result, moves)

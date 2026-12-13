@@ -17,7 +17,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Mount
 
-from . import alerts, arena, collection, deckservices, drafts, library, prices
+from . import alerts, arena, collection, deckservices, drafts, library, prices, versions
 from .app_api import build_app_api
 from .webapp import build_webapp
 from .analysis import ownership, tags_by_oracle
@@ -75,6 +75,10 @@ mythic_delete_deck deletes any deck of the account (synced name, or a Mythic URL
 create, deleting or recreating it needs deck_name = its exact name (given by the preview), on top of confirm=true. Every write needs the user's go-ahead: call with confirm=false, show the
 preview, and only call again with confirm=true after the user says yes. mythic_status tells whether the Mythic
 session is connected.
+Deck versions: every change made through CardBrain is the deck's next version (v4 → v5), and the deck is renamed in
+Mythic to carry it ("Eirdu v5"); a change the user makes by hand in Mythic is a sub-version (v5.1). With
+confirm=true, pass `request` (the user's own words) and `summary` (one line, French): deck_history shows them later,
+so the user knows what was done and why. deck_history also gives an old version's list, to go back to it.
 The collection is physical: a card put in a deck leaves its binder. New and updated decks take their cards from
 free copies in the user's boxes/binders (Mythic "collection status"). A card already in another deck is only
 taken from it when the user asks: the previews list those cards in `from_other_decks` (offer it), then
@@ -541,6 +545,8 @@ def build_public_app(svc: Services) -> Starlette:
         privacy: Annotated[str, Field(description="unlisted (default: link only, lets CardBrain sync it), private or public")] = "unlisted",
         take_from_decks: Annotated[bool, Field(description="Also take cards from the user's other decks (see from_other_decks in the preview). Only when the user asked")] = False,
         confirm: Annotated[bool, Field(description="False = preview only. Set True only after the user approved the preview")] = False,
+        request: Annotated[str | None, Field(description="With confirm=true: what the user asked, in their own words (short). Kept in the deck's history")] = None,
+        summary: Annotated[str | None, Field(description="With confirm=true: one line saying what this change does, in French (e.g. « 2 removal en trop → 2 terrains de pioche »). Kept in the deck's history")] = None,
     ) -> dict[str, Any]:
         """Create a draft as a real deck in the user's Mythic Tools account (commander, main deck, sideboard and
         maybeboard). First call with confirm=false and show the preview to the user; call again with
@@ -553,7 +559,8 @@ def build_public_app(svc: Services) -> Starlette:
                         "next": "Montre cet aperçu à l'utilisateur et rappelle l'outil avec confirm=true s'il valide."}
             if not can_write():
                 return NO_WRITE
-            return {"done": await svc.mythic.push_draft(draft_id, privacy, take_from_decks)}
+            return {"done": await svc.mythic.push_draft(draft_id, privacy, take_from_decks, request=request,
+                                                        summary=summary)}
         except MythicError as exc:
             return _err(exc)
 
@@ -564,6 +571,8 @@ def build_public_app(svc: Services) -> Starlette:
         decklist: Annotated[str, Field(description="Cards to add, one '1 Card Name' per line; 'Sideboard' / 'Maybeboard' lines switch board")],
         take_from_decks: Annotated[bool, Field(description="Also take them from the user's other decks (see from_other_decks in the preview). Only when the user asked")] = False,
         confirm: Annotated[bool, Field(description="False = preview only. True only after the user approved")] = False,
+        request: Annotated[str | None, Field(description="With confirm=true: what the user asked, in their own words (short). Kept in the deck's history")] = None,
+        summary: Annotated[str | None, Field(description="With confirm=true: one line saying what this change does, in French (e.g. « 2 removal en trop → 2 terrains de pioche »). Kept in the deck's history")] = None,
     ) -> dict[str, Any]:
         """Add cards to an existing deck in Mythic Tools (main deck, sideboard or maybeboard), taken from free
         copies in the user's binders when there are some. Preview first (confirm=false), then confirm=true once
@@ -575,7 +584,8 @@ def build_public_app(svc: Services) -> Starlette:
                         "next": "Montre cet aperçu à l'utilisateur et rappelle l'outil avec confirm=true s'il valide."}
             if not can_write():
                 return NO_WRITE
-            return {"done": await svc.mythic.add_cards(deck, decklist, take_from_decks)}
+            return {"done": await svc.mythic.add_cards(deck, decklist, take_from_decks, request=request,
+                                                       summary=summary)}
         except MythicError as exc:
             return _err(exc)
 
@@ -587,20 +597,25 @@ def build_public_app(svc: Services) -> Starlette:
         deck_name: Annotated[str | None, Field(description="Exact name of that deck, required with recreate=true when CardBrain did not create it (see the preview)")] = None,
         recreate: Annotated[bool, Field(description="Only to change the commander: delete the deck and recreate it (its link and games are lost). Only after the user agreed")] = False,
         confirm: Annotated[bool, Field(description="False = preview (cards added/removed). True only after the user approved")] = False,
+        request: Annotated[str | None, Field(description="With confirm=true: what the user asked, in their own words (short). Kept in the deck's history")] = None,
+        summary: Annotated[str | None, Field(description="With confirm=true: one line saying what this change does, in French (e.g. « 2 removal en trop → 2 terrains de pioche »). Kept in the deck's history")] = None,
     ) -> dict[str, Any]:
         """Change a Mythic Tools deck to match a draft, removals included, in place: removed cards go back to the
         box/binder they came from, new cards are imported and taken from free binder copies, the other cards keep
         their collection link, and the deck keeps its link and recorded games. The deck is read again from Mythic
         first; if it changed since the preview, nothing is done and the new changes are returned (show them again).
         A commander change cannot be made in place: the preview says so, then recreate=true. Works on any deck of
-        the account."""
+        the account. Each change is a new version of the deck (preview: version now → next, and rename_to: the deck
+        is renamed in Mythic to carry it, e.g. "Eirdu v5"); pass the user's request and a one-line summary with
+        confirm=true, they are kept in deck_history."""
         try:
             if not confirm:
                 return {"preview": await svc.mythic.preview_update(draft_id, deck=deck, recreate=recreate),
                         "next": "Montre les ajouts/retraits à l'utilisateur et rappelle l'outil avec confirm=true s'il valide."}
             if not can_write():
                 return NO_WRITE
-            return {"done": await svc.mythic.update_deck(draft_id, deck=deck, deck_name=deck_name, recreate=recreate)}
+            return {"done": await svc.mythic.update_deck(draft_id, deck=deck, deck_name=deck_name, recreate=recreate,
+                                                         request=request, summary=summary)}
         except MythicError as exc:
             return _err(exc)
 
@@ -753,6 +768,34 @@ def build_public_app(svc: Services) -> Starlette:
         return data
 
     # --- collection management ---------------------------------------------------------------------
+
+    @server.tool(annotations=READ_ONLY)
+    async def deck_history(
+        deck: Annotated[str, Field(description="Synced deck (name or id) or its Mythic Tools URL")],
+        version: Annotated[str | None, Field(description="One version, e.g. 'v3' or 'v5.1': returned with its whole list (decklist), to compare or go back to it")] = None,
+        limit: Annotated[int, Field(ge=1, le=100, description="How many versions, newest first")] = 10,
+    ) -> dict[str, Any]:
+        """Versions of a Mythic deck, newest first: v5 = 5th version, made through CardBrain after the user's
+        "oui" (the deck's Mythic name carries it: "Eirdu v5"), with what the user asked (request), a one-line
+        summary and the cards that came in / went out; v5.1 = changed by hand in Mythic after v5 (seen at a sync);
+        the first version CardBrain saw is "start". To go back to a version: read it with `version`, save_draft
+        its decklist on the deck's draft, then mythic_update_deck as for any change."""
+        def run(conn):
+            url = deck.strip().rstrip("/").replace("://www.", "://")
+            if not url.startswith("https://"):
+                src = library._resolve_source(conn, deck)
+                if not src or src["kind"] != "deck":
+                    return None
+                url = src["url"]
+            name = conn.execute("SELECT name FROM sources WHERE url = ?", (url,)).fetchone()
+            if version:
+                found = versions.get(conn, url, version)
+                return {"deck": name["name"] if name else None, "deck_url": url,
+                        **(found or {"found": False, "message": f"Pas de version {version} pour ce deck."})}
+            return {"deck": name["name"] if name else None, "deck_url": url, **versions.history(conn, url, limit)}
+
+        result = await q(run)
+        return result or {"found": False, "message": f"Aucun deck synchronisé ne correspond à '{deck}'."}
 
     @server.tool(annotations=READ_ONLY)
     async def deck_changes(

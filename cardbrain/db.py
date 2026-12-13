@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -298,6 +298,33 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
 CREATE TABLE IF NOT EXISTS app_settings (
     key    TEXT PRIMARY KEY,
     value  TEXT NOT NULL
+);
+
+-- Versions of each Mythic deck (cardbrain/versions.py): v5 = 5th version, made through CardBrain after the user's
+-- "oui" (the deck's Mythic name carries it), v5.1 = changed by hand in Mythic after v5. Keyed by the deck's link.
+CREATE TABLE IF NOT EXISTS deck_versions (
+    id          INTEGER PRIMARY KEY,
+    deck_url    TEXT NOT NULL,
+    major       INTEGER NOT NULL,
+    minor       INTEGER NOT NULL DEFAULT 0,
+    at          TEXT NOT NULL,
+    origin      TEXT NOT NULL,
+    name        TEXT,
+    request     TEXT,
+    summary     TEXT,
+    added       TEXT,
+    removed     TEXT,
+    content     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS deck_versions_deck ON deck_versions (deck_url, id);
+-- A change CardBrain just made in Mythic, waiting for the sync that will record it as a version.
+CREATE TABLE IF NOT EXISTS deck_version_notes (
+    deck_url    TEXT PRIMARY KEY,
+    major       INTEGER NOT NULL,
+    name        TEXT,
+    request     TEXT,
+    summary     TEXT,
+    at          TEXT NOT NULL
 );
 
 -- Every change CardBrain made in Mythic Tools (audit trail, and which decks CardBrain created).

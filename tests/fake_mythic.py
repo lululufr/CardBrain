@@ -285,6 +285,20 @@ del2.addEventListener('click', async () => {
 });
 </script>""" + LOGIN_CHECK + "</body></html>"
 
+# The deck edit page (/decks/<id>/edit): the deck form, filled once the deck is read, saved with the floppy-disk
+# button (GradientButton) as PUT /deck/<id>; a hidden dialog of the form has such a button too.
+EDIT = """<!doctype html><html><body>""" + COMMON + """
+<input placeholder="Deck Name" id="name" value="">
+<button type="button" id="save"><svg class="svg-inline--fa fa-floppy-disk"></svg><span>Save</span></button>
+<div hidden><button type="button" id="other"><svg class="svg-inline--fa fa-floppy-disk"></svg><span>Save artwork</span></button></div>
+<script>
+setTimeout(() => { document.getElementById('name').value = /*NAME*/''; }, 300);
+save.addEventListener('click', async () => {
+  await api('PUT', '/deck/2103999', {name: document.getElementById('name').value, formatid: 6});
+  location.href = '/user/5V7gN6/deck/newdeck';
+});
+</script>""" + LOGIN_CHECK + "</body></html>"
+
 PAGES = {"/decks/create": CREATE, "/dashboard": "<!doctype html><html><body>Dashboard" + LOGIN_CHECK + "</body></html>",
          "/faq": "<!doctype html><html><body>FAQ</body></html>", "/login": "<!doctype html><html><body>Login</body></html>",
          "/decks": "<!doctype html><html><body>Decks" + COMMON + "<script>api('GET', '/user/decks')</script>" + LOGIN_CHECK + "</body></html>",
@@ -305,6 +319,8 @@ async def install(ctx) -> None:
     async def site(route):
         path = re.sub(r"^https://mythic\.tools", "", route.request.url).split("?")[0]
         body = PAGES.get(path) or (DECK if re.match(r"^/user/[^/]+/deck/[^/]+$", path) else None)
+        if body is None and re.match(r"^/decks/[^/]+/edit$", path):
+            body = EDIT.replace("/*NAME*/''", json.dumps(STATE.get("deck_name", "Test CardBrain")))
         if body is DECK:
             flags = {k: bool(STATE.get(k)) for k in ("mis_target", "mis_hover", "mis_save")}
             body = body.replace("/*DECK*/[]", json.dumps([list(c) for c in DECK_CARDS])).replace(
